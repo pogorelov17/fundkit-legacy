@@ -75,10 +75,42 @@ rules (not a measured result):
   (withdrawals disabled in the live public read of 2026-11-25); the rest use BEP20 as the
   cheapest network.
 
-Measured instead: the native tools end to end (Binance and Bybit as B, offline:
-[verification](ccxt-mcp.md#verification)), and route planning with `fundkit_profiles` for all
-56 directed pairs, each naming exactly the profiles and the two Doppler names per exchange
-([verification](ccxt-mcp.md#verification)).
+Measured instead: the native tools on offline fixtures for all eight venues
+([below](#native-tools-by-venue), [verification](ccxt-mcp.md#verification)), and route planning
+with `fundkit_profiles` for all 56 directed pairs, each naming exactly the profiles and the two
+Doppler names per exchange ([verification](ccxt-mcp.md#verification)).
+
+## Native tools by venue
+
+What `fundkit_deposit_address` and `fundkit_transfer_prepare` read natively (`lib/venues/`), as
+destination B and as source A. Each row applies the venue section below; every listed check holds
+with its exact code, and a hold means nothing was sent. Offline only: synthetic fixtures
+(`tests/venue_fixtures.py`) shaped after each venue's reference and ccxt 4.5.85's parsers, plus the
+pinned ccxt-mcp 0.1.3 / ccxt 4.5.85 for the reads and the withdrawal it builds
+(`tests/test_real_ccxt_mcp.py`, `RealVenueTests`). Not checked against a live account.
+
+| Venue | As destination (recipient, deposit facts) | As source (withdrawal facts, args) |
+|---|---|---|
+| Binance, Bybit | unchanged ([Binance](#binance), [Bybit](#bybit)) | unchanged |
+| OKX | key check `perm` has `read_only`; `asset/currencies` row for the chain (`ccy` USDT, full `ctAddr`, `canDep`, empty `depQuotaFixed`, else `INBOUND_CAP`); gated `fetchDepositAddress` and raw `asset/deposit-address`: no row for another `ccy`, exactly one `selected` row for the chain, `ctAddr` suffix, one memo field (`tag`/`memo`/`pmtId`/`addrEx.comment`), equal in both reads; `min` `minDep`, `d` 0 | `perm` has `withdraw`; `canWd`, exact `fee`, empty or zero `burningFeeRate`, `minWd`, `maxWd` and the remaining 24 h `wdQuota` (USD, counted as USDT), step from `wdTickSz`; funding `fetchBalance`; `params {"fee": "<f>"}` |
+| Bitget (classic) | account mode: GET `/api/v3/account/settings` answering means a unified account (`ACCOUNT_MODE_UNSUPPORTED`); an exchange error answer means classic, as ccxt itself reads it; a transport error holds (`ACCOUNT_MODE_UNREADABLE`); coin row chain (contract, `rechargeable`, `needTag`); raw `spot/wallet/deposit-address` with the live id (`BEP20`), `coin` USDT, `chain` equal, `tag` present; `min` `minDepositAmount`, `d` 0 | same mode read; BEP20 holds (`OUTBOUND_CHAIN_UNVERIFIED`: ccxt sends `chain=BSC`); `withdrawable`, `extraWithdrawFee` 0, `withdrawFee`, `minWithdrawAmount`, step from `withdrawMinScale` and `withdrawStep`; spot balance; `params {"uta": false}`. The key read's `authorities` are reported, not interpreted |
+| Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance. The key read has no permission fields |
+| KuCoin (classic) | account mode `selfAccountMode` must be `CLASSIC` (`utaPrivateGetAccountMode`); key `permission` has `General`; v3 currency chain (contract, `isDepositEnabled`, `needTag`); v3 address: exactly one row, `chainId`, `currency` USDT, full contract, `expirationDate` 0, `memo` present; `min` `depositMinSize` (`null`: unknown); `d` = `depositFeeRate` × amount only with a decimal rate and an empty `depositTierFee`, else `DEPOSIT_FEE_UNKNOWN` (the live shape of 2026-11-25 has both `null`, so routes into KuCoin hold there; the address is still shown) | mode `CLASSIC`; `permission` has `Withdrawal`; `isWithdrawEnabled`, `withdrawFeeRate` 0, `withdrawalMinFee`, `withdrawalMinSize`, `maxWithdraw`, step from `withdrawPrecision`; main balance |
+| MEXC | config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | the account flag `canWithdraw: false` holds; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`, step `withdrawIntegerMultiple` (`null`: `SOURCE_FIELDS`); spot balance. The key's own rights are not visible |
+| WhiteBIT | holds before credentials or a read: `CONTRACT_NOT_PUBLISHED` (no API publishes the contract; the documented flow uses the operator's pin, which the native tools do not read; the address read could also create an address) | holds before a read: `SOURCE_BALANCE_NOT_VISIBLE` (`main_balance` is not documented as available, no key read); manual sheet in WhiteBIT's UI |
+
+Where a source's key read shows no withdrawal right either way (Bitget, Gate, MEXC), the plan
+records `withdrawRight: "not shown"` and the venue itself refuses a withdrawal from a key without
+it; a right the read shows as missing (Binance, Bybit, OKX, KuCoin, MEXC's account flag) holds
+`SOURCE_KEY_CANNOT_WITHDRAW`. Every withdrawal fee model on the new venues is `unconfirmed`, so the
+conservative credit subtracts the fee.
+
+Offline outcome with the valid fixtures, in one operator session with the three passphrases and
+`--allow-provisioning gate`: `fundkit_deposit_address` verified on all four chains for seven
+venues (28 of 32 venue-chains), WhiteBIT `CONTRACT_NOT_PUBLISHED` on all four; 42 of the 56
+directed pairs `ready`, the 14 WhiteBIT pairs `hold` (`SOURCE_BALANCE_NOT_VISIBLE` or
+`CONTRACT_NOT_PUBLISHED`). In a session started from a card (no provisioning consent), routes into
+Gate hold `PROVISIONING_NOT_AUTHORIZED`.
 
 Recipient reads (Scenario 1, 8 venues × 4 networks) rely on the profile's registration line, and
 on Gate, MEXC and WhiteBIT also on the key-rights line (MEXC and WhiteBIT also the IP line; Gate

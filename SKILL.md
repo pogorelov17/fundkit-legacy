@@ -154,8 +154,13 @@ Without a private secret card tool, do not ask the question: say plainly that th
 cannot take credentials privately in chat (`choiceStep.hostWithoutCard`); where the operator
 has a terminal on that machine, `fundkit session` there is the alternative. If the user already
 has configured `ccxt-mcp` profiles (Step 0 finds them), use those and never push Doppler or
-manual entry on them. Venues other than Binance and Bybit return `VENUE_NOT_NATIVE` for the
-native tools: use the manual flows below only if the user asks for them.
+manual entry on them. The native tools read Binance, Bybit, OKX, Bitget (classic), Gate,
+KuCoin (classic) and MEXC as source and destination ([native tools by venue](references/recipients.md#native-tools-by-venue)).
+Gate as destination needs a session started with `--allow-provisioning gate`, otherwise
+`PROVISIONING_NOT_AUTHORIZED`. WhiteBIT holds before any read: as destination
+`CONTRACT_NOT_PUBLISHED` (the documented flow below uses the operator's pinned contract), as
+source `SOURCE_BALANCE_NOT_VISIBLE` (the manual withdrawal sheet in WhiteBIT's UI, 2.9). Tell
+the user the exact reason; use the manual flows below only if the user asks for them.
 
 ## Hard rules
 

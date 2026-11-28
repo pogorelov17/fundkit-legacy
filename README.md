@@ -62,7 +62,10 @@ fee and memo to the exchange. It works in T3 Code, Claude Code and Codex. The he
 standard library plus the pinned QR decoder `jsqr@1.4.0`) connects exchange accounts for one
 session, from a single Doppler config or from API credentials entered manually in private cards,
 and adds two native tools: a verified deposit address with an inline QR, and an
-exchange-to-exchange transfer confirmed on one bound card.
+exchange-to-exchange transfer confirmed on one bound card. They read Binance, Bybit, OKX,
+Bitget, Gate, KuCoin and MEXC natively on both ends (Gate as destination only in a session
+started with `--allow-provisioning gate`); WhiteBIT holds before any read, with the exact
+reason ([by venue](references/recipients.md#native-tools-by-venue)).
 
 ## What you ask and what you get
 
@@ -329,7 +332,9 @@ phone scan of the QR has been done. The credentials choice and the manual entry 
 only against the simulated T3 host, not yet on real T3 Code. Offline,
 [`tests/test_native.py`](tests/test_native.py) and [`tests/test_manual.py`](tests/test_manual.py)
 cover the credentials choice, manual entry, the secret-file handoff, the verified QR, the
-destination minimum and the plan card with a fake ccxt-mcp and a T3-shaped host; the runs against the pinned ccxt-mcp and the documented flows
+destination minimum and the plan card with a fake ccxt-mcp and a T3-shaped host, and
+[`tests/test_venues.py`](tests/test_venues.py) every venue's address on four chains and all 56
+directed pairs, with negative cases per venue; the runs against the pinned ccxt-mcp and the documented flows
 are in [`ccxt-mcp.md`](references/ccxt-mcp.md#verification).
 
 Not verified beyond those address reads: real accounts, modes, available amounts, fee models,

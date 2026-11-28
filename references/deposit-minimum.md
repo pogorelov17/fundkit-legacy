@@ -87,7 +87,7 @@ Per venue, "publishes no applicable minimum" means:
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy (this rule)                  | all eight destinations                                                                                                                   |
 | Chains                              | TRC20, BEP20, ERC20, TON, at the reference contracts in [SKILL.md, Chains](../SKILL.md#chains)                                           |
-| Native tools (address, transfer)    | Binance, Bybit; the other six return `VENUE_NOT_NATIVE`                                                                                  |
+| Native tools (address, transfer)    | Binance, Bybit, OKX, Bitget, Gate, KuCoin, MEXC ([by venue](recipients.md#native-tools-by-venue)); WhiteBIT holds before any read          |
 | Documented eight-venue flows        | the agent applies this rule ([SKILL.md](../SKILL.md#destination-deposit-minimum)); wallet top-ups from any compatible wallet (Scenario 1) |
 | Any other coin (USDC, DAI, …)       | refused with `UNSUPPORTED_COIN` before any session or read, at every entry point                                                         |
 
