@@ -24,6 +24,9 @@ from tests.venue_fixtures import (
     mexc_network_row,
     okx_address_row,
     okx_currency_row,
+    whitebit_address,
+    whitebit_asset,
+    whitebit_fee_row,
 )
 from tests.venue_fixtures import bitget_chain_row as _bitget_chain_row
 
@@ -87,7 +90,7 @@ def bitget(code: str = "TON") -> dict:
         "/api/v2/mix/market/contracts": {"code": "00000", "data": []},
         "/api/v2/spot/account/info": {
             "code": "00000",
-            "data": {"userId": "UID-REAL-BITGET", "authorities": ["stor", "wtow"], "ips": ""},
+            "data": {"userId": "UID-REAL-BITGET", "authorities": ["stor", "wtow", "wwow"], "ips": ""},
         },
         "/api/v2/spot/wallet/deposit-address": bitget_deposit_address(code),
         "/api/v2/spot/account/assets": {
@@ -208,6 +211,15 @@ def mexc(code: str = "BEP20") -> dict:
             "balances": [{"asset": "USDT", "free": FREE, "locked": "0"}],
             "permissions": ["SPOT"],
         },
+        "/api/v3/apiKeyInfo": {
+            "note": "fundkit",
+            "apikey": "__ACCESS_KEY__",
+            "status": 1,
+            "permissions": ["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_READ", "SPOT_WITHDRAW_WRITE"],
+            "ipWhiteList": "",
+            "createTime": 1764300000000,
+            "remainingValidity": 7776000000,
+        },
         "/api/v3/capital/deposit/address": [
             {
                 "coin": "USDT",
@@ -219,5 +231,24 @@ def mexc(code: str = "BEP20") -> dict:
     }
 
 
+def whitebit(code: str = "BEP20") -> dict:
+    """Public reads as GETs; the signed reads are POSTs (main-account/address, main-account/balance)."""
+    answer = whitebit_address(code)
+    return {
+        "/api/v4/public/markets": [],
+        "/api/v4/public/assets": {"USDT": whitebit_asset()},
+        "/api/v4/public/fee": {f"USDT ({c})": whitebit_fee_row(c) for c in CODES},
+        "POST /api/v4/main-account/address": answer["info"],
+        "POST /api/v4/main-account/balance": {"USDT": {"main_balance": FREE}},
+    }
+
+
 def all_answers() -> dict:
-    return {"okx": okx(), "bitget": bitget(), "gate": gate(), "kucoin": kucoin(), "mexc": mexc()}
+    return {
+        "okx": okx(),
+        "bitget": bitget(),
+        "gate": gate(),
+        "kucoin": kucoin(),
+        "mexc": mexc(),
+        "whitebit": whitebit(),
+    }

@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
+import time
+from pathlib import Path
 
 from tests.native_support import (
     BINANCE_BSC,
@@ -47,6 +50,7 @@ IDS = {
     "mexc": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TONCOIN"},
     "bybit": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"},
     "binance": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"},
+    "whitebit": {"TRC20": "TRC20", "BEP20": "BEP20", "ERC20": "ERC20", "TON": "TON"},
 }
 # MEXC's `network` strings, as its config rows and deposit address rows name the chains.
 MEXC_NETWORKS = {
@@ -55,7 +59,13 @@ MEXC_NETWORKS = {
     "ERC20": "Ethereum(ERC20)",
     "TON": "Toncoin(TON)",
 }
-TON_MEMOS = {"okx": "7654321", "gate": "1029384756", "kucoin": "000987", "mexc": "5566778899"}
+TON_MEMOS = {
+    "okx": "7654321",
+    "gate": "1029384756",
+    "kucoin": "000987",
+    "mexc": "5566778899",
+    "whitebit": "0048565488244493",
+}
 
 _BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _URLSAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -263,7 +273,7 @@ def bitget_fixtures() -> dict:
     fixtures = {
         params_key("call_implicit_get", "privateSpotGetV2SpotAccountInfo"): {
             "code": "00000",
-            "data": {"userId": "UID-BITGET-1", "authorities": ["stor", "wtow"], "ips": "203.0.113.7"},
+            "data": {"userId": "UID-BITGET-1", "authorities": ["stor", "wtow", "wwow"], "ips": "203.0.113.7"},
         },
         params_key("call_implicit_get", "privateUtaGetV3AccountSettings"): BITGET_CLASSIC_PROBE,
         fee_key(): {"info": {"coin": "USDT", "coinId": "2", "chains": [bitget_chain_row(c) for c in CODES]}},
@@ -506,6 +516,23 @@ def mexc_address(code: str, **fields) -> dict:
     }
 
 
+MEXC_KEY_INFO = params_key("call_implicit_get", "spotPrivateGetApiKeyInfo")
+OWN_KEY = "__FUNDKIT_OWN_APIKEY__"
+
+
+def mexc_key_info(**fields) -> dict:
+    return {
+        "note": "fundkit",
+        "apikey": OWN_KEY,
+        "status": 1,
+        "permissions": ["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_READ", "SPOT_WITHDRAW_WRITE"],
+        "ipWhiteList": "203.0.113.7",
+        "createTime": 1764300000000,
+        "remainingValidity": 7776000000,
+        **fields,
+    }
+
+
 def mexc_fixtures(*, can_withdraw: bool = True) -> dict:
     fixtures = {
         params_key("call_implicit_get", "spotPrivateGetAccount"): {
@@ -518,6 +545,9 @@ def mexc_fixtures(*, can_withdraw: bool = True) -> dict:
             "balances": [{"asset": "USDT", "free": str(BALANCE), "locked": "0"}],
             "permissions": ["SPOT"],
         },
+        # GET /api/v3/apiKeyInfo for the session's own key: the session adds accessKey, and the fake
+        # server puts that key into `apikey`, which the session then redacts.
+        MEXC_KEY_INFO: mexc_key_info(),
         fee_key(): {
             "info": {"coin": "USDT", "name": "Tether", "networkList": [mexc_network_row(c) for c in CODES]}
         },
@@ -526,6 +556,178 @@ def mexc_fixtures(*, can_withdraw: bool = True) -> dict:
     for code in CODES:
         fixtures[mexc_address_key(code)] = [mexc_address(code)]
     return fixtures
+
+
+# --------------------------------------------------------------------------- WhiteBIT
+# Shapes: GET /api/v4/public/assets and /api/v4/public/fee (ccxt 4.5.85 parser comments), and
+# POST /api/v4/main-account/address and /main-account/balance (WhiteBIT reference, ccxt comments).
+WHITEBIT_WITHDRAW_FEES = {"TRC20": "1", "BEP20": "0.05", "ERC20": "3", "TON": "0.2"}
+
+
+def whitebit_asset(**fields) -> dict:
+    return {
+        "name": "Tether US",
+        "unified_cryptoasset_id": "825",
+        "can_withdraw": True,
+        "can_deposit": True,
+        "min_withdraw": "5",
+        "max_withdraw": "0",
+        "min_deposit": "1",
+        "max_deposit": "0",
+        "networks": {"deposits": list(CODES), "withdraws": list(CODES), "default": "ERC20"},
+        "limits": {
+            "deposit": {code: {"min": "1"} for code in CODES},
+            "withdraw": {code: {"min": "5"} for code in CODES},
+        },
+        "currency_precision": "6",
+        "is_memo": False,
+        **fields,
+    }
+
+
+def whitebit_fee_row(code: str, **fields) -> dict:
+    return {
+        "ticker": "USDT",
+        "name": "Tether US",
+        "is_depositable": True,
+        "is_withdrawal": True,
+        "is_api_withdrawal": True,
+        "is_api_depositable": True,
+        "providers": [],
+        "withdraw": {
+            "max_amount": "0",
+            "min_amount": "5",
+            "fixed": WHITEBIT_WITHDRAW_FEES[code],
+            "flex": None,
+        },
+        "deposit": {"max_amount": "0", "min_amount": "1", "fixed": None, "flex": None},
+        **fields,
+    }
+
+
+def whitebit_address(code: str, **required) -> dict:
+    account = {"address": address("whitebit", code)}
+    if memo("whitebit", code):
+        account["memo"] = memo("whitebit", code)
+    return {
+        "info": {
+            "account": account,
+            "required": {
+                "fixedFee": "0",
+                "flexFee": {"maxFee": "0", "minFee": "0", "percent": "0"},
+                "maxAmount": "0",
+                "minAmount": "1",
+                **required,
+            },
+        },
+        "currency": "USDT",
+        "address": address("whitebit", code),
+        "tag": memo("whitebit", code),
+    }
+
+
+def whitebit_address_key(code: str) -> str:
+    return params_key("call_read_method", "fetchDepositAddress", {"network": IDS["whitebit"][code]})
+
+
+WHITEBIT_ASSETS = params_key("call_implicit_get", "v4PublicGetAssets")
+WHITEBIT_FEES = params_key("call_implicit_get", "v4PublicGetFee")
+WHITEBIT_MAIN = params_key("call_read_method", "fetchBalance", {"account": "main"})
+
+
+def whitebit_fixtures() -> dict:
+    fixtures = {
+        WHITEBIT_ASSETS: {"USDT": whitebit_asset(), "BTC": {"name": "Bitcoin", "currency_precision": "8"}},
+        WHITEBIT_FEES: {f"USDT ({code})": whitebit_fee_row(code) for code in CODES},
+        WHITEBIT_MAIN: {"USDT": {"free": BALANCE, "used": None, "total": BALANCE}},
+    }
+    for code in CODES:
+        fixtures[whitebit_address_key(code)] = whitebit_address(code)
+    return fixtures
+
+
+# --------------------------------------------------------------------------- operator evidence
+# The operator's local evidence files (lib/venues/evidence.mjs), written by the tests as the operator
+# would: ~/.config/fundkit/evidence/<venue>.json, mode 600, directory 700.
+EXPLORERS = {
+    "TRC20": "https://tronscan.org/#/token20/",
+    "BEP20": "https://bscscan.com/token/",
+    "ERC20": "https://etherscan.io/token/",
+    "TON": "https://tonviewer.com/",
+}
+
+
+def iso(seconds_ago: float = 0) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
+
+
+def whitebit_evidence(*, jurisdiction: str = "UA", withdrawable_usdt: str = "500", age: float = 60) -> dict:
+    pins = [
+        {
+            "network": code,
+            "direction": direction,
+            "contract": CONTRACTS[code],
+            "explorer": EXPLORERS[code] + CONTRACTS[code],
+            "source": "WhiteBIT Wallet > USDT > network chain icon (help article 16546110583965)",
+            "pinnedAt": iso(age),
+        }
+        for code in CODES
+        for direction in ("deposit", "withdraw")
+    ]
+    return {
+        "version": 1,
+        "venue": "whitebit",
+        "writtenBy": "operator (synthetic test record)",
+        "entity": {
+            "name": "WhiteBIT.com",
+            "jurisdiction": jurisdiction,
+            "source": "WhiteBIT account verification page",
+            "checkedAt": iso(age),
+        },
+        "contracts": pins,
+        "key": {
+            "withdraw": True,
+            "source": "WhiteBIT API keys page",
+            "checkedAt": iso(age),
+            "addressAllowlist": {"enabled": False},
+            "withdrawLimit": {"none": True},
+        },
+        "withdrawable": {
+            "USDT": withdrawable_usdt,
+            "pendingDeposit": "0",
+            "availableBalanceStable": {"value": "5000", "unit": "USDT"},
+            "source": "POST /api/v4/main-account/withdrawable-balance",
+            "readAt": iso(age),
+        },
+    }
+
+
+def gate_evidence(*, withdraw: bool = True, age: float = 60) -> dict:
+    return {
+        "version": 1,
+        "venue": "gate",
+        "writtenBy": "operator (synthetic test record)",
+        "key": {"withdraw": withdraw, "source": "Gate API key management page", "checkedAt": iso(age)},
+    }
+
+
+def all_evidence() -> dict:
+    return {"whitebit": whitebit_evidence(), "gate": gate_evidence()}
+
+
+def evidence_file(home: Path, venue: str) -> Path:
+    return home / ".config" / "fundkit" / "evidence" / f"{venue}.json"
+
+
+def write_evidence(home: Path, venue: str, data: dict, mode: int = 0o600) -> Path:
+    """Write one evidence file as the operator would: mode 600 in a directory with mode 700."""
+    path = evidence_file(home, venue)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    path.unlink(missing_ok=True)
+    path.write_text(json.dumps(data, indent=1))
+    path.chmod(mode)
+    return path
 
 
 # --------------------------------------------------------------------------- all eight
@@ -538,7 +740,7 @@ def all_venue_fixtures() -> dict:
         "gate": gate_fixtures(),
         "kucoin": kucoin_fixtures(),
         "mexc": mexc_fixtures(),
-        "whitebit": {},
+        "whitebit": whitebit_fixtures(),
     }
 
 

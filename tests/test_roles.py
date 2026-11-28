@@ -344,14 +344,14 @@ class VenueScopeTests(SessionTestCase):
         self.assertFalse(is_error, body)
 
     def test_whitebit_money_moves_reach_the_native_form_without_a_key_identity(self):
-        # WhiteBIT has no key read. That no longer blocks withdraw or transfer at fundkit; the
-        # route gates (SKILL.md: source balance not visible, so a WhiteBIT-source plan holds) and
-        # the human's form still decide.
+        # WhiteBIT has no key read. That does not block withdraw or transfer at the session; the
+        # native route gates (operator evidence for its key right, allowlist, limit and withdrawable
+        # amount, references/recipients.md#operator-evidence) and the human's form still decide.
         self.session("--writes", "--max-transfer", "300")
         host = self.host()
         connected, _ = host.tool("fundkit_connect", {"exchange": "whitebit", "role": "source"})
         self.assertTrue(any("no key read" in note for note in connected["venueScope"]))
-        self.assertTrue(any("available amount is not visible" in note for note in connected["venueScope"]))
+        self.assertTrue(any("operator's local evidence file" in note for note in connected["venueScope"]))
         self.assertNotIn("UID", json.dumps(connected["venueScope"]))
         write = {"alias": "whitebit-src", "tool": "withdraw", "arguments": withdraw_args("whitebit-src")}
         host.form_answer = "decline"

@@ -124,11 +124,23 @@ function fixture(tool, args) {
   return Object.hasOwn(fixtures, specific) ? fixtures[specific] : fixtures[base];
 }
 
+// A fixture value "__FUNDKIT_OWN_APIKEY__" stands for this profile's own API key (MEXC apiKeyInfo
+// answers with the key it was asked about); the session redacts it on the way out.
+const OWN_KEY = '"__FUNDKIT_OWN_APIKEY__"';
+
 function envelope(data) {
   if (data && typeof data === 'object' && data.__error) {
     return textResult({ ok: false, error: { retryable: false, ...data.__error } }, true);
   }
-  return textResult({ ok: true, data, meta: { exchange } });
+  const text = JSON.stringify(data ?? null).replaceAll(OWN_KEY, JSON.stringify(credential('APIKEY') ?? ''));
+  return textResult({ ok: true, data: JSON.parse(text), meta: { exchange } });
+}
+
+/** The call as recorded: a key the session adds to a request (MEXC accessKey) only as its hash. */
+function recorded(args) {
+  const accessKey = args?.params?.accessKey;
+  if (typeof accessKey !== 'string') return args;
+  return { ...args, params: { ...args.params, accessKey: `sha256:${sha256(accessKey)}` } };
 }
 
 function implicitGet(args) {
@@ -208,7 +220,7 @@ async function moneyMove(name, args) {
 }
 
 async function callTool(name, args) {
-  record({ type: 'call', name, args });
+  record({ type: 'call', name, args: recorded(args) });
   switch (name) {
     case 'get_safety_status':
       return textResult({

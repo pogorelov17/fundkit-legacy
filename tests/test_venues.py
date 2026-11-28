@@ -2,9 +2,11 @@
 
 Offline: mock Doppler on loopback, the synthetic ccxt-mcp with the fixtures of
 tests/venue_fixtures.py, a T3-shaped host. The session is the operator's terminal session with the
-three API passphrases typed up front and Gate's provisioning read allowed (`--allow-provisioning
-gate`), as references/recipients.md requires; a headless session without that consent holds Gate.
-Nothing is confirmed: no card is opened and nothing is dispatched.
+three API passphrases typed up front and the Gate and WhiteBIT provisioning reads allowed
+(`--allow-provisioning gate,whitebit`), as references/recipients.md requires; a headless session
+without that consent holds both. The operator's local evidence files (WhiteBIT; Gate's key line)
+are written as the operator would, mode 600. Unless a case says so, nothing is confirmed: no card is
+opened and nothing is dispatched.
 
 Set FUNDKIT_MATRIX_OUT=<file> to keep the observed matrix as JSON.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from tests.native_support import params_key
@@ -21,13 +24,20 @@ from tests.test_native import NativeTestCase
 from tests.venue_fixtures import (
     BITGET_CLASSIC_PROBE,
     CODES,
+    CONTRACTS,
     IDS,
     LABELS,
+    MEXC_KEY_INFO,
     MEXC_NETWORKS,
     VENUES,
+    WHITEBIT_ASSETS,
+    WHITEBIT_FEES,
+    WHITEBIT_MAIN,
     address,
+    all_evidence,
     all_venue_fixtures,
     bitget_address,
+    evidence_file,
     gate_address_row,
     gate_set_addresses,
     gate_withdraw_status,
@@ -38,15 +48,24 @@ from tests.venue_fixtures import (
     memo,
     mexc_address,
     mexc_address_key,
+    mexc_key_info,
     okx_address_row,
     okx_gated,
+    whitebit_address_key,
+    whitebit_evidence,
+    write_evidence,
 )
 
 AMOUNT = "25"
 OKX_CURRENCIES = params_key("call_implicit_get", "privateGetAssetCurrencies", {"ccy": "USDT"})
-# The holds the venue contract itself imposes, before any read (lib/venues/whitebit.mjs).
-WHITEBIT_DESTINATION = "CONTRACT_NOT_PUBLISHED"
-WHITEBIT_SOURCE = "SOURCE_BALANCE_NOT_VISIBLE"
+# Routes that rely on operator evidence (lib/venues/evidence.mjs) are `conditional`, never `native`:
+# WhiteBIT on either side (entity, contract pin; as source also key, allowlist, limit, withdrawable),
+# Gate as source (its key right).
+CONDITIONAL_ADDRESS = {"whitebit"}
+
+
+def expected_readiness(source: str, destination: str) -> str:
+    return "conditional" if "whitebit" in (source, destination) or source == "gate" else "native"
 
 
 def fee_of(fixtures: dict) -> dict:
@@ -56,12 +75,14 @@ def fee_of(fixtures: dict) -> dict:
 class VenueTestCase(NativeTestCase):
     """All eight venues in one operator session with passphrases and Gate provisioning consent."""
 
-    provisioning = ("--allow-provisioning", "gate")
+    provisioning = ("--allow-provisioning", "gate,whitebit")
 
     def setUp(self) -> None:
         super().setUp()
         self.fixtures = all_venue_fixtures()
         self.write_fixtures()
+        self.evidence = all_evidence()
+        self.write_all_evidence()
         # --keep: the session outlives a host, so a case can start fresh profiles (no cached key check).
         self.session(
             "--keep",
@@ -98,6 +119,23 @@ class VenueTestCase(NativeTestCase):
     def reset(self) -> None:
         self.fixtures = all_venue_fixtures()
         self.write_fixtures()
+        self.evidence = all_evidence()
+        self.write_all_evidence()
+
+    def write_all_evidence(self) -> None:
+        for venue, data in self.evidence.items():
+            write_evidence(self.home, venue, data)
+
+    def set_evidence(self, venue: str, change) -> None:
+        change(self.evidence[venue])
+        write_evidence(self.home, venue, self.evidence[venue])
+
+    def whitebit_calls(self, method: str) -> list[dict]:
+        return [
+            call
+            for call in self.calls()
+            if call["args"].get("exchange") == "whitebit" and call["args"].get("method") == method
+        ]
 
     def assert_nothing_sent(self) -> None:
         self.assertEqual(self.dispatches(), [])
@@ -119,14 +157,14 @@ class VenueMatrixTests(VenueTestCase):
                     if not is_error
                     else {"status": "hold", "code": body["error"], "detail": body["message"]}
                 )
+                if not is_error:
+                    matrix[f"{venue}/{code}"]["verification"] = body["verification"]
                 with self.subTest(venue=venue, network=code):
-                    if venue == "whitebit":
-                        self.assertTrue(is_error)
-                        self.assertEqual(body["error"], WHITEBIT_DESTINATION)
-                        self.assertIsNone(body["qr"])
-                        continue
                     self.assertFalse(is_error, body)
                     self.assertEqual(body["status"], "verified")
+                    expected = "conditional" if venue in CONDITIONAL_ADDRESS else "native"
+                    self.assertEqual(body["verification"], expected)
+                    self.assertEqual(bool(body["conditions"]), venue in CONDITIONAL_ADDRESS)
                     self.assertEqual(body["network"]["code"], code)
                     self.assertTrue(body["qr"]["verified"])
                     if venue not in ("binance", "bybit"):
@@ -134,9 +172,10 @@ class VenueMatrixTests(VenueTestCase):
                         self.assertEqual(body["memo"]["value"], memo(venue, code))
                         self.assertEqual(body["network"]["venueId"], IDS[venue][code])
         verified = sorted({key.split("/")[0] for key, row in matrix.items() if row["status"] == "verified"})
-        self.assertEqual(verified, sorted(v for v in VENUES if v != "whitebit"))
-        # WhiteBIT holds before any read: no profile was started for it.
-        self.assertNotIn("whitebit-dst", self.starts())
+        self.assertEqual(verified, sorted(VENUES))
+        self.assertEqual(sum(row["status"] == "verified" for row in matrix.values()), 32)
+        # WhiteBIT TON: the memo is required and kept exactly, leading zeros included.
+        self.assertEqual(matrix["whitebit/TON"]["memo"], "0048565488244493")
         self.assert_nothing_sent()
         self.record("addresses", matrix)
 
@@ -151,6 +190,7 @@ class VenueMatrixTests(VenueTestCase):
                 if body.get("status") == "ready":
                     matrix[key] = {
                         "status": "ready",
+                        "readiness": body["readiness"],
                         "network": body["plan"]["network"],
                         "fee": body["plan"]["fee"],
                         "credit": body["plan"]["credit"],
@@ -166,17 +206,10 @@ class VenueMatrixTests(VenueTestCase):
                         "error": body.get("error"),
                     }
                 with self.subTest(pair=key):
-                    if "whitebit" in (source, destination):
-                        self.assertEqual(body["status"], "hold", body)
-                        codes = {reason["code"] for reason in body["reasons"]}
-                        expected = set()
-                        if source == "whitebit":
-                            expected.add(WHITEBIT_SOURCE)
-                        if destination == "whitebit":
-                            expected.add(WHITEBIT_DESTINATION)
-                        self.assertEqual(codes, expected)
-                        continue
                     self.assertEqual(body.get("status"), "ready", body)
+                    self.assertEqual(body["readiness"], expected_readiness(source, destination))
+                    self.assertEqual(body["plan"]["readiness"], body["readiness"])
+                    self.assertEqual(bool(body["conditions"]), body["readiness"] == "conditional")
                     plan = body["plan"]
                     self.assertEqual(plan["amount"], f"{AMOUNT} USDT")
                     self.assertTrue(
@@ -184,9 +217,15 @@ class VenueMatrixTests(VenueTestCase):
                     )
         ready = [key for key, row in matrix.items() if row["status"] == "ready"]
         self.assertEqual(len(matrix), 56)
-        self.assertEqual(len(ready), 42)
-        self.assertNotIn("whitebit-src", self.starts())
-        self.assertNotIn("whitebit-dst", self.starts())
+        self.assertEqual(len(ready), 56)
+        modes = [row["readiness"] for row in matrix.values()]
+        # 14 WhiteBIT pairs, plus the 6 other Gate-source pairs.
+        self.assertEqual((modes.count("native"), modes.count("conditional")), (36, 20))
+        self.assertEqual(
+            matrix["whitebit->binance"]["network"],
+            "BNB Smart Chain (BEP20): WhiteBIT BEP20 \u2192 Binance BSC",
+        )
+        self.assertEqual(matrix["bitget->whitebit"]["network"], "TON: Bitget TON \u2192 WhiteBIT TON")
         self.assert_nothing_sent()
         self.record("pairs", matrix)
 
@@ -215,8 +254,9 @@ class VenueMatrixTests(VenueTestCase):
                 self.assertEqual(body["plan"]["fee"], fee)
                 self.assertEqual(body["plan"]["recipient"], recipient)
                 self.assertEqual(body["plan"]["memo"], memo(destination, code) or "none")
-                # Bitget, Gate and MEXC key reads show no withdrawal right either way; the plan says so.
-                self.assertEqual("sourceKeyRight" in body["plan"], source in ("bitget", "gate", "mexc"))
+                # Every source here shows its withdrawal right (Gate: operator evidence).
+                self.assertNotIn("sourceKeyRight", body["plan"])
+                self.assertEqual(body["readiness"], expected_readiness(source, destination))
                 stored = json.loads(
                     (self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text()
                 )
@@ -802,15 +842,591 @@ class HeadlessVenueTests(NativeTestCase):
         self.assertEqual(body["status"], "hold")
         self.assertEqual({reason["code"] for reason in body["reasons"]}, {"PROVISIONING_NOT_AUTHORIZED"})
 
-    def test_whitebit_holds_before_credentials_or_a_read(self):
+    def test_whitebit_without_provisioning_consent_holds_before_the_address_read(self):
+        write_evidence(self.home, "whitebit", whitebit_evidence())
         host = self.t3()
         body, is_error, _ = host.tool_full(
             "fundkit_deposit_address", {"exchange": "whitebit", "network": "TON"}
         )
         self.assertTrue(is_error)
-        self.assertEqual(body["error"], WHITEBIT_DESTINATION)
-        for request in ({"from": "whitebit", "to": "binance"}, {"from": "binance", "to": "whitebit"}):
-            body, _, _ = host.tool_full("fundkit_transfer_prepare", {**request, "amount": AMOUNT})
-            self.assertEqual(body["status"], "hold")
-            self.assertEqual(body["dispatch"], "none")
-        self.assertEqual([alias for alias in self.starts() if alias.startswith("whitebit")], [])
+        self.assertEqual(body["error"], "PROVISIONING_NOT_AUTHORIZED")
+        self.assertIn("--allow-provisioning whitebit", body["message"])
+        methods = [
+            call["args"].get("method")
+            for call in self.calls()
+            if call["name"] == "call_read_method" and call["args"].get("exchange") == "whitebit"
+        ]
+        self.assertNotIn("fetchDepositAddress", methods)
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare", {"from": "binance", "to": "whitebit", "amount": AMOUNT}
+        )
+        self.assertEqual(body["status"], "hold")
+        self.assertEqual({reason["code"] for reason in body["reasons"]}, {"PROVISIONING_NOT_AUTHORIZED"})
+        self.assertEqual(self.dispatches(), [])
+
+
+class WhiteBitRecipientTests(VenueTestCase):
+    """WhiteBIT as destination through fundkit_deposit_address: evidence first, then the reads."""
+
+    def hold_case(self, network: str, code: str, *, address_read: bool) -> dict:
+        self.fresh_host()
+        before = len(self.whitebit_calls("fetchDepositAddress"))
+        body, is_error = self.address("whitebit", network)
+        self.assertTrue(is_error, body)
+        self.assertEqual(body["error"], code, body)
+        self.assertIsNone(body["address"])
+        self.assertIsNone(body["qr"])
+        # A hold on the evidence comes before the address read, which may create an address.
+        self.assertEqual(len(self.whitebit_calls("fetchDepositAddress")) > before, address_read)
+        return body
+
+    def test_verified_address_is_conditional_with_each_fact_and_its_provenance(self):
+        body, is_error = self.address("whitebit", "BEP20")
+        self.assertFalse(is_error, body)
+        self.assertEqual((body["status"], body["verification"]), ("verified", "conditional"))
+        self.assertEqual(body["address"], address("whitebit", "BEP20"))
+        self.assertEqual(body["memo"], {"required": False, "value": None})
+        facts = {item["fact"]: item for item in body["conditions"]}
+        self.assertEqual(set(facts), {"entity", "contract BEP20 deposit"})
+        self.assertEqual(facts["contract BEP20 deposit"]["value"], CONTRACTS["BEP20"])
+        for item in body["conditions"]:
+            self.assertEqual(item["basis"], "operator evidence, not an API field")
+            self.assertTrue(item["source"] and item["at"] and item["maxAge"])
+        self.assertEqual(body["depositMinimum"]["status"], "published")
+        reads = self.whitebit_calls("fetchDepositAddress")
+        self.assertEqual(reads[-1]["args"]["params"], {"network": "BEP20"})
+        ton, is_error = self.address("whitebit", "TON")
+        self.assertFalse(is_error, ton)
+        self.assertEqual(ton["memo"]["value"], "0048565488244493")
+        self.assertTrue(ton["memo"]["required"])
+        self.assert_nothing_sent()
+
+    def test_evidence_holds_before_the_address_read(self):
+        def drop_pin(data):
+            data["contracts"] = [
+                pin for pin in data["contracts"] if (pin["network"], pin["direction"]) != ("BEP20", "deposit")
+            ]
+
+        cases = {
+            "entity in Poland": ("ENTITY_RESTRICTED", lambda d: d["entity"].update(jurisdiction="PL")),
+            "entity in Norway": ("ENTITY_RESTRICTED", lambda d: d["entity"].update(jurisdiction="NO")),
+            "entity in Turkey": ("ENTITY_RESTRICTED", lambda d: d["entity"].update(jurisdiction="TR")),
+            "regional entity": ("ENTITY_NOT_SUPPORTED", lambda d: d["entity"].update(name="WhiteBIT EU")),
+            "no jurisdiction": ("ENTITY_UNKNOWN", lambda d: d["entity"].pop("jurisdiction")),
+            "no entity": ("ENTITY_UNKNOWN", lambda d: d.pop("entity")),
+            "no pin": ("CONTRACT_NOT_PINNED", drop_pin),
+            "wrong pin": (
+                "CONTRACT_MISMATCH",
+                lambda d: d["contracts"][2].update(contract="0x" + "1" * 40),
+            ),
+            "stale pin": (
+                "OPERATOR_EVIDENCE_STALE",
+                lambda d: d["contracts"][2].update(pinnedAt="2026-01-01T00:00:00Z"),
+            ),
+            "future pin": (
+                "OPERATOR_EVIDENCE_INVALID",
+                lambda d: d["contracts"][2].update(pinnedAt="2099-01-01T00:00:00Z"),
+            ),
+            "pin without source": ("OPERATOR_EVIDENCE_INVALID", lambda d: d["contracts"][2].pop("source")),
+            "explorer of another token": (
+                "OPERATOR_EVIDENCE_INVALID",
+                lambda d: d["contracts"][2].update(explorer="https://bscscan.com/token/0x" + "2" * 40),
+            ),
+            "wrong venue": ("OPERATOR_EVIDENCE_INVALID", lambda d: d.update(venue="gate")),
+            "wrong version": ("OPERATOR_EVIDENCE_INVALID", lambda d: d.update(version=2)),
+        }
+        self.assertEqual(self.evidence["whitebit"]["contracts"][2]["network"], "BEP20")
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_evidence("whitebit", change)
+                self.hold_case("BEP20", code, address_read=False)
+        self.assert_nothing_sent()
+
+    def test_the_evidence_file_must_be_the_operators_own(self):
+        path = evidence_file(self.home, "whitebit")
+        cases = {
+            "missing": ("OPERATOR_EVIDENCE_MISSING", path.unlink),
+            "readable by others": ("OPERATOR_EVIDENCE_UNSAFE", lambda: path.chmod(0o644)),
+            "directory writable by others": ("OPERATOR_EVIDENCE_UNSAFE", lambda: path.parent.chmod(0o777)),
+            "symlink": ("OPERATOR_EVIDENCE_UNSAFE", lambda: self.symlink_evidence(path)),
+            "not JSON": ("OPERATOR_EVIDENCE_INVALID", lambda: path.write_text("{not json")),
+        }
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                change()
+                self.hold_case("BEP20", code, address_read=False)
+        self.reset()
+        self.assert_nothing_sent()
+
+    def symlink_evidence(self, path: Path) -> None:
+        target = self.tmp / "elsewhere.json"
+        target.write_text(path.read_text())
+        target.chmod(0o600)
+        path.unlink()
+        path.symlink_to(target)
+
+    def test_venue_reads(self):
+        def fee_row(f, code="BEP20"):
+            return f[WHITEBIT_FEES][f"USDT ({code})"]
+
+        cases = {
+            "fee row deposits off": ("DEPOSIT_DISABLED", lambda f: fee_row(f).update(is_depositable=False)),
+            "asset deposits off": (
+                "DEPOSIT_DISABLED",
+                lambda f: f[WHITEBIT_ASSETS]["USDT"].update(can_deposit=False),
+            ),
+            "network not listed": (
+                "DEPOSIT_DISABLED",
+                lambda f: f[WHITEBIT_ASSETS]["USDT"]["networks"].update(deposits=["TRC20", "ERC20", "TON"]),
+            ),
+            "no USDT asset": ("BAD_RESPONSE", lambda f: f[WHITEBIT_ASSETS].pop("USDT")),
+            "no fee row": ("NO_ROW", lambda f: f[WHITEBIT_FEES].pop("USDT (BEP20)")),
+            "fee row for USDC": ("WRONG_COIN", lambda f: fee_row(f).update(ticker="USDC")),
+            "answer for USDC": (
+                "WRONG_COIN",
+                lambda f: f[whitebit_address_key("BEP20")].update(currency="USDC"),
+            ),
+            "no account object": (
+                "BAD_RESPONSE",
+                lambda f: f[whitebit_address_key("BEP20")]["info"].pop("account"),
+            ),
+            "no required object": (
+                "BAD_RESPONSE",
+                lambda f: f[whitebit_address_key("BEP20")]["info"].pop("required"),
+            ),
+            "TRON address on BEP20": (
+                "ADDRESS_INVALID",
+                lambda f: self.set_whitebit_address(f, "BEP20", address("whitebit", "TRC20")),
+            ),
+            "the contract as address": (
+                "ADDRESS_IS_CONTRACT",
+                lambda f: self.set_whitebit_address(f, "BEP20", CONTRACTS["BEP20"]),
+            ),
+            "unified and raw differ": (
+                "READS_DISAGREE",
+                lambda f: f[whitebit_address_key("BEP20")].update(address="0x" + "3" * 40),
+            ),
+            "two minimums": (
+                "READS_DISAGREE",
+                lambda f: f[whitebit_address_key("BEP20")]["info"]["required"].update(minAmount="2"),
+            ),
+            "memo whitespace": (
+                "MEMO_FIELD_INVALID",
+                lambda f: f[whitebit_address_key("BEP20")]["info"]["account"].update(memo="  "),
+            ),
+            "memo required by is_memo": (
+                "MEMO_REQUIRED_MISSING",
+                lambda f: f[WHITEBIT_ASSETS]["USDT"].update(is_memo=True),
+            ),
+        }
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue("whitebit", change)
+                address_read = code not in ("DEPOSIT_DISABLED", "BAD_RESPONSE", "NO_ROW") or name in (
+                    "no account object",
+                    "no required object",
+                )
+                if name == "fee row for USDC":
+                    address_read = False
+                self.hold_case("BEP20", code, address_read=address_read)
+        for name, change in {
+            "TON without memo": lambda f: f[whitebit_address_key("TON")]["info"]["account"].pop("memo"),
+        }.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue("whitebit", change)
+                self.hold_case("TON", "MEMO_REQUIRED_MISSING", address_read=True)
+        self.reset()
+        self.assert_nothing_sent()
+
+    @staticmethod
+    def set_whitebit_address(fixtures: dict, code: str, value: str) -> None:
+        answer = fixtures[whitebit_address_key(code)]
+        answer["address"] = value
+        answer["info"]["account"]["address"] = value
+
+
+class WhiteBitRouteTests(VenueTestCase):
+    """WhiteBIT on either end of fundkit_transfer_prepare: fees, minimums, evidence, holds."""
+
+    def held(self, source: str, destination: str, code: str, network: str = "BEP20") -> dict:
+        body = self.prepare(source, destination, network=network)
+        self.assertEqual(body.get("status"), "hold", body)
+        self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
+        return body
+
+    def test_whitebit_source_plan(self):
+        body = self.prepare("whitebit", "okx", network="BEP20")
+        self.assertEqual(body["status"], "ready", body)
+        self.assertEqual(body["readiness"], "conditional")
+        plan = body["plan"]
+        # /main-account/withdraw is gross: the fee comes out of the 25 USDT.
+        self.assertEqual(plan["fee"], "0.05 USDT (included)")
+        self.assertEqual(plan["debit"], "25")
+        self.assertEqual(plan["credit"], "24.95")
+        self.assertEqual(plan["available"], "500 USDT in main")
+        facts = {item["fact"] for item in body["conditions"]}
+        self.assertEqual(
+            facts,
+            {
+                "entity",
+                "contract BEP20 withdraw",
+                "withdrawable",
+                "key withdrawal right",
+                "allowlist",
+                "withdrawal limit",
+            },
+        )
+        stored = json.loads((self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text())
+        unique = "fundkit" + body["planId"].replace("-", "")
+        self.assertEqual(stored["args"]["params"], {"uniqueId": unique})
+        self.assertEqual(
+            (stored["args"]["network"], stored["args"]["address"]), ("BEP20", address("okx", "BEP20"))
+        )
+        self.assertEqual(stored["readiness"], "conditional")
+        self.assertEqual(len(stored["conditions"]), len(body["conditions"]))
+        self.assert_nothing_sent()
+
+    def test_whitebit_destination_plan(self):
+        body = self.prepare("okx", "whitebit", network="TON")
+        self.assertEqual(body["status"], "ready", body)
+        self.assertEqual(body["readiness"], "conditional")
+        self.assertEqual(body["plan"]["memo"], "0048565488244493")
+        self.assertEqual(body["plan"]["destinationMinimum"], "1")
+        facts = {item["fact"] for item in body["conditions"]}
+        self.assertEqual(facts, {"entity", "contract TON deposit"})
+        stored = json.loads((self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text())
+        self.assertEqual(stored["args"]["tag"], "0048565488244493")
+        self.assert_nothing_sent()
+
+    def test_source_holds(self):
+        def evidence(change):
+            return ("evidence", change)
+
+        def venue(change):
+            return ("venue", change)
+
+        cases = {
+            "key withdraw false": (
+                "SOURCE_KEY_CANNOT_WITHDRAW",
+                evidence(lambda d: d["key"].update(withdraw=False)),
+            ),
+            "no key line": ("SOURCE_KEY_RIGHT_UNKNOWN", evidence(lambda d: d.pop("key"))),
+            "key line without withdraw": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                evidence(lambda d: d["key"].pop("withdraw")),
+            ),
+            "stale key line": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                evidence(lambda d: d["key"].update(checkedAt="2026-01-01T00:00:00Z")),
+            ),
+            "no withdrawable line": ("WITHDRAWABLE_NOT_VISIBLE", evidence(lambda d: d.pop("withdrawable"))),
+            "stale withdrawable": (
+                "OPERATOR_EVIDENCE_STALE",
+                evidence(
+                    lambda d: d["withdrawable"].update(
+                        readAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+                    )
+                ),
+            ),
+            "cap in a stable-coin equivalent": (
+                "WITHDRAWABLE_CAP_UNIT",
+                evidence(lambda d: d["withdrawable"]["availableBalanceStable"].update(unit="USD")),
+            ),
+            "withdrawable above main minus pending": (
+                "READS_DISAGREE",
+                evidence(lambda d: d["withdrawable"].update(pendingDeposit="400")),
+            ),
+            "withdrawable too small": (
+                "INSUFFICIENT_BALANCE",
+                evidence(lambda d: d["withdrawable"].update(USDT="10")),
+            ),
+            "cap too small": (
+                "INSUFFICIENT_BALANCE",
+                evidence(lambda d: d["withdrawable"]["availableBalanceStable"].update(value="20")),
+            ),
+            "EEA account": ("ENTITY_RESTRICTED", evidence(lambda d: d["entity"].update(jurisdiction="DE"))),
+            "no withdraw pin": (
+                "CONTRACT_NOT_PINNED",
+                evidence(
+                    lambda d: d.update(contracts=[p for p in d["contracts"] if p["direction"] == "deposit"])
+                ),
+            ),
+            "allowlist unknown": ("ALLOWLIST_UNKNOWN", evidence(lambda d: d["key"].pop("addressAllowlist"))),
+            "allowlist without the recipient": (
+                "RECIPIENT_NOT_ALLOWLISTED",
+                evidence(lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": []})),
+            ),
+            "limit unknown": ("WITHDRAW_LIMIT_UNKNOWN", evidence(lambda d: d["key"].pop("withdrawLimit"))),
+            "limit below the amount": (
+                "ABOVE_WITHDRAW_LIMIT",
+                evidence(lambda d: d["key"].update(withdrawLimit={"remaining": "20", "unit": "USDT"})),
+            ),
+            "limit in another unit": (
+                "WITHDRAW_LIMIT_UNIT",
+                evidence(lambda d: d["key"].update(withdrawLimit={"remaining": "2000", "unit": "USD"})),
+            ),
+            "API withdrawals off": (
+                "WITHDRAW_DISABLED",
+                venue(lambda f: f[WHITEBIT_FEES]["USDT (BEP20)"].update(is_api_withdrawal=False)),
+            ),
+            "network not withdrawable": (
+                "WITHDRAW_DISABLED",
+                venue(lambda f: f[WHITEBIT_ASSETS]["USDT"]["networks"].update(withdraws=["TRC20"])),
+            ),
+            "percentage fee": (
+                "FEE_NOT_EXACT",
+                venue(
+                    lambda f: f[WHITEBIT_FEES]["USDT (BEP20)"]["withdraw"].update(
+                        flex={"percent": "0.1", "min_fee": "0", "max_fee": "0"}
+                    )
+                ),
+            ),
+            "below minimum": (
+                "BELOW_WITHDRAW_MIN",
+                venue(lambda f: f[WHITEBIT_FEES]["USDT (BEP20)"]["withdraw"].update(min_amount="30")),
+            ),
+            "above maximum": (
+                "ABOVE_WITHDRAW_MAX",
+                venue(lambda f: f[WHITEBIT_FEES]["USDT (BEP20)"]["withdraw"].update(max_amount="20")),
+            ),
+            "main balance unreadable": (
+                "SOURCE_BALANCE_UNREADABLE",
+                venue(
+                    lambda f: f.update(
+                        {WHITEBIT_MAIN: {"__error": {"code": "NETWORK_ERROR", "message": "down"}}}
+                    )
+                ),
+            ),
+        }
+        for name, (code, (kind, change)) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                if kind == "evidence":
+                    self.set_evidence("whitebit", change)
+                else:
+                    self.set_venue("whitebit", change)
+                self.fresh_host()
+                self.held("whitebit", "okx", code)
+        self.reset()
+        self.assert_nothing_sent()
+
+    def test_allowlisted_recipient_settles(self):
+        entry = {"network": "BEP20", "address": address("okx", "BEP20"), "memo": None}
+        self.set_evidence(
+            "whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": [entry]})
+        )
+        body = self.prepare("whitebit", "okx", network="BEP20")
+        self.assertEqual(body["status"], "ready", body)
+        self.assertIn("allowlist entry", {item["fact"] for item in body["conditions"]})
+
+    def test_destination_holds(self):
+        def required(**fields):
+            return lambda f: f[whitebit_address_key("BEP20")]["info"]["required"].update(**fields)
+
+        cases = {
+            "percentage deposit fee": (
+                "DEPOSIT_FEE_UNKNOWN",
+                required(flexFee={"percent": "0.5", "minFee": "0", "maxFee": "0"}),
+            ),
+            "inexact fixed fee": ("DEPOSIT_FEE_UNKNOWN", required(fixedFee="abc")),
+            "deposit cap": ("INBOUND_CAP", required(maxAmount="10")),
+            "minimum above the credit": (
+                "BELOW_DEPOSIT_MIN",
+                lambda f: (
+                    required(minAmount="30")(f),
+                    f[WHITEBIT_FEES]["USDT (BEP20)"]["deposit"].update(min_amount="30"),
+                ),
+            ),
+        }
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue("whitebit", change)
+                self.held("okx", "whitebit", code)
+        self.reset()
+        self.assert_nothing_sent()
+
+
+class SourceKeyRightTests(VenueTestCase):
+    """A denied or unknown withdrawal right never authorizes a plan (Bitget, MEXC, Gate)."""
+
+    def assert_right(self, source: str, code: str) -> dict:
+        self.fresh_host()
+        body = self.prepare(source, "binance", network="ERC20" if source == "bitget" else "BEP20")
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
+        return body
+
+    def test_bitget_classic_authorities(self):
+        key = params_key("call_implicit_get", "privateSpotGetV2SpotAccountInfo")
+        self.set_venue("bitget", lambda f: f[key]["data"].update(authorities=["stor", "wtow"]))
+        self.assert_right("bitget", "SOURCE_KEY_CANNOT_WITHDRAW")
+        self.set_venue("bitget", lambda f: f[key]["data"].pop("authorities"))
+        self.assert_right("bitget", "SOURCE_KEY_RIGHT_UNKNOWN")
+        self.reset()
+        self.fresh_host()
+        self.assertEqual(self.prepare("bitget", "binance", network="ERC20")["status"], "ready")
+        self.assert_nothing_sent()
+
+    def test_mexc_key_info_for_the_sessions_own_key(self):
+        body = self.prepare("mexc", "binance", network="BEP20")
+        self.assertEqual(body["status"], "ready", body)
+        reads = [
+            call
+            for call in self.calls("call_implicit_get")
+            if call["args"].get("method") == "spotPrivateGetApiKeyInfo"
+        ]
+        self.assertTrue(reads)
+        # The session added the profile's own access key (recorded by the fake server as a hash only).
+        self.assertTrue(all(call["args"]["params"]["accessKey"].startswith("sha256:") for call in reads))
+        cases = {
+            "no SPOT_WITHDRAW_WRITE": (
+                "SOURCE_KEY_CANNOT_WITHDRAW",
+                lambda f: f.update(
+                    {MEXC_KEY_INFO: mexc_key_info(permissions=["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_READ"])}
+                ),
+            ),
+            "another key": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda f: f.update({MEXC_KEY_INFO: mexc_key_info(apikey="mx0someoneelse")}),
+            ),
+            "no permissions": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda f: f.update({MEXC_KEY_INFO: mexc_key_info(permissions=None)}),
+            ),
+            "key info refused": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda f: f.update(
+                    {MEXC_KEY_INFO: {"__error": {"code": "AUTH_FAILED", "message": "mexc 700007"}}}
+                ),
+            ),
+        }
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue("mexc", change)
+                self.assert_right("mexc", code)
+        self.reset()
+        self.assert_nothing_sent()
+
+    def test_mexc_key_info_failure_does_not_stop_the_address(self):
+        self.set_venue(
+            "mexc", lambda f: f.update({MEXC_KEY_INFO: {"__error": {"code": "AUTH_FAILED", "message": "x"}}})
+        )
+        body, is_error = self.address("mexc", "BEP20")
+        self.assertFalse(is_error, body)
+
+    def test_gate_key_right_is_operator_evidence(self):
+        cases = {
+            "no evidence": ("SOURCE_KEY_RIGHT_UNKNOWN", lambda: evidence_file(self.home, "gate").unlink()),
+            "withdraw false": (
+                "SOURCE_KEY_CANNOT_WITHDRAW",
+                lambda: self.set_evidence("gate", lambda d: d["key"].update(withdraw=False)),
+            ),
+            "stale": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda: self.set_evidence(
+                    "gate", lambda d: d["key"].update(checkedAt="2026-01-01T00:00:00Z")
+                ),
+            ),
+            "readable by others": (
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda: evidence_file(self.home, "gate").chmod(0o644),
+            ),
+        }
+        for name, (code, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                change()
+                body = self.assert_right("gate", code)
+                self.assertIn("Gate", body["reasons"][0]["detail"])
+        self.reset()
+        self.fresh_host()
+        body = self.prepare("gate", "binance", network="BEP20")
+        self.assertEqual((body["status"], body["readiness"]), ("ready", "conditional"))
+        self.assertEqual([item["fact"] for item in body["conditions"]], ["key withdrawal right"])
+        # Gate as destination needs no evidence.
+        evidence_file(self.home, "gate").unlink()
+        self.assertEqual(self.prepare("binance", "gate", network="BEP20")["readiness"], "native")
+        self.assert_nothing_sent()
+
+
+class ConditionalDispatchTests(VenueTestCase):
+    """One approval sends a conditional plan once; changed or stale evidence sends nothing."""
+
+    def test_whitebit_and_gate_sources_send_once(self):
+        routes = [("whitebit", "binance", "BEP20"), ("gate", "whitebit", "ERC20"), ("okx", "whitebit", "TON")]
+        host = self.t3(decisions=["approve"] * len(routes))
+        for source, destination, code in routes:
+            with self.subTest(route=(source, destination, code)):
+                before = len(self.dispatches())
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": AMOUNT, "network": code},
+                    timeout=120,
+                )
+                self.assertEqual(body["status"], "ready", body)
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=120
+                )
+                self.assertEqual(result["status"], "sent", result)
+                stored = json.loads(
+                    (self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text()
+                )
+                sent = self.dispatches()[before:]
+                self.assertEqual([event["args"] for event in sent], [stored["args"]])
+                if source == "whitebit":
+                    self.assertEqual(
+                        sent[0]["args"]["params"]["uniqueId"], "fundkit" + body["planId"].replace("-", "")
+                    )
+        self.assertEqual(len(host.cards), len(routes))
+        # The card names the operator evidence the plan relies on.
+        self.assertIn("operator evidence", host.cards[0]["message"])
+
+    def test_changed_or_stale_evidence_sends_nothing(self):
+        cases = {
+            "withdrawable changed": (
+                "whitebit",
+                "OPERATOR_EVIDENCE_CHANGED",
+                lambda: self.set_evidence("whitebit", lambda d: d["withdrawable"].update(USDT="499")),
+            ),
+            # The key right rests on the same file, so it is the first check to fail.
+            "evidence removed": (
+                "whitebit",
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+                lambda: evidence_file(self.home, "whitebit").unlink(),
+            ),
+            "withdrawable stale": (
+                "whitebit",
+                "OPERATOR_EVIDENCE_CHANGED",
+                lambda: self.set_evidence(
+                    "whitebit", lambda d: d["withdrawable"].update(readAt="2026-01-01T00:00:00Z")
+                ),
+            ),
+            "Gate key right withdrawn": (
+                "gate",
+                "SOURCE_KEY_CANNOT_WITHDRAW",
+                lambda: self.set_evidence("gate", lambda d: d["key"].update(withdraw=False)),
+            ),
+        }
+        host = self.host_t3
+        for name, (source, reason, change) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": "binance", "amount": AMOUNT, "network": "BEP20"},
+                    timeout=120,
+                )
+                self.assertEqual(body.get("status"), "ready", body)
+                change()
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=120
+                )
+                self.assertEqual((result["status"], result["reason"]), ("not-sent", reason), result)
+                self.assertEqual(host.cards, [])
+        self.assertEqual(self.dispatches(), [])

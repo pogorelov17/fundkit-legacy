@@ -10,7 +10,10 @@
 // for a refused non-GET request, the body or query ccxt built (never sent). $HOME/recorder-venues.json,
 // when present, holds answers per exchange id and path ({"okx": {"/api/v5/...": answer}}), so a venue
 // answers only its own paths; an answer {"__throw": "<ccxt error class>", "message": ...} throws that
-// ccxt error, as an exchange error reply would.
+// ccxt error, as an exchange error reply would. A venue answer keyed "POST <path>" answers that one
+// signed read (WhiteBIT signs its private reads as POSTs); every other non-GET request still throws.
+// An answer whose `apikey` is "__ACCESS_KEY__" echoes the request's `accessKey` (MEXC apiKeyInfo
+// answers for the key it is asked about); the wire records that query value only as a hash.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -31,6 +34,7 @@ const KEY_HEADERS = [
   'KEY',
   'KC-API-KEY',
   'X-MEXC-APIKEY',
+  'X-TXC-APIKEY',
 ];
 // Query parameters that only sign a request; they are not recorded.
 const SIGNING_PARAMS = new Set(['signature', 'timestamp', 'recvWindow']);
@@ -141,8 +145,11 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
   const coin = parsed.searchParams.get('coin');
   const network = parsed.searchParams.get('network');
   const query = Object.fromEntries(
-    [...parsed.searchParams.entries()].filter(([name]) => !SIGNING_PARAMS.has(name)),
+    [...parsed.searchParams.entries()]
+      .filter(([name]) => !SIGNING_PARAMS.has(name))
+      .map(([name, value]) => [name, name === 'accessKey' ? `sha256:${sha256(value)}` : value]),
   );
+  const accessKey = parsed.searchParams.get('accessKey');
   const line = {
     id: this.id,
     method,
@@ -155,7 +162,6 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
   };
   if (method !== 'GET') line.body = typeof body === 'string' && body.length ? body : null;
   fs.appendFileSync(path.join(HOME, 'wire.jsonl'), `${JSON.stringify(line)}\n`);
-  if (method !== 'GET') throw new ccxt.NetworkError('recorder: only GET is answered, nothing is sent');
   // Binance's market and currency endpoints expect lists where the other venues expect objects.
   let overrides = {};
   try {
@@ -169,11 +175,18 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
   } catch {
     // no per-venue answers
   }
+  const answerKey = method === 'GET' ? requestPath : `POST ${requestPath}`;
+  if (method !== 'GET' && !(method === 'POST' && Object.hasOwn(venues, answerKey))) {
+    throw new ccxt.NetworkError('recorder: only GET and listed signed reads are answered, nothing is sent');
+  }
   for (const answers of [overrides, venues, KEY_CHECK_ANSWERS]) {
-    if (!Object.hasOwn(answers, requestPath)) continue;
-    const answer = answers[requestPath];
+    if (!Object.hasOwn(answers, answerKey)) continue;
+    const answer = answers[answerKey];
     if (answer && typeof answer === 'object' && answer.__throw) {
       throw new ccxt[answer.__throw](answer.message ?? 'recorder: exchange error');
+    }
+    if (answer && typeof answer === 'object' && answer.apikey === '__ACCESS_KEY__') {
+      return { ...answer, apikey: accessKey };
     }
     return answer;
   }

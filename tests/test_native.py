@@ -374,8 +374,8 @@ class AddressTests(NativeTestCase):
         self.assertEqual(set((self.home / ".local/state/fundkit/qr").iterdir()), qr_files_before)
 
     def test_unsupported_venue_is_reported_without_reads(self):
-        # All eight venues have a native adapter now; an exchange outside them, and WhiteBIT (whose
-        # recipient cannot be verified natively), are refused before credentials or a read.
+        # All eight venues have a native adapter; an exchange outside them is refused before
+        # credentials or a read, and so is WhiteBIT without the operator's local evidence file.
         host = self.t3()
         body, is_error, _ = host.tool_full(
             "fundkit_deposit_address", {"exchange": "hyperliquid", "network": "BSC"}
@@ -386,8 +386,12 @@ class AddressTests(NativeTestCase):
             "fundkit_deposit_address", {"exchange": "whitebit", "network": "BSC"}
         )
         self.assertTrue(is_error)
-        self.assertEqual(body["error"], "CONTRACT_NOT_PUBLISHED")
+        self.assertEqual(body["error"], "OPERATOR_EVIDENCE_MISSING")
         self.assertIsNone(body["address"])
+        for request in ({"from": "whitebit", "to": "binance"}, {"from": "binance", "to": "whitebit"}):
+            body, _, _ = host.tool_full("fundkit_transfer_prepare", {**request, "amount": "25"})
+            self.assertEqual((body["status"], body["dispatch"]), ("hold", "none"))
+            self.assertEqual([r["code"] for r in body["reasons"]], ["OPERATOR_EVIDENCE_MISSING"])
         self.assertEqual(self.doppler.requests, [])
         self.assertEqual(self.daemon_pids(), [])
 

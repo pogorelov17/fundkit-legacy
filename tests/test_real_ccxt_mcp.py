@@ -37,7 +37,7 @@ from tests.support import (
 )
 from tests.test_manual import MANUAL
 from tests.test_native import NOTICE
-from tests.venue_fixtures import IDS
+from tests.venue_fixtures import IDS, all_evidence, write_evidence
 from tests.venue_fixtures import address as venue_address
 from tests.venue_fixtures import memo as venue_memo
 
@@ -405,8 +405,16 @@ class RealPlanFormTests(RealCcxtMcpTests):
         self.assertIn('"ok":true', result.stdout, result.stdout + result.stderr)
         self.addCleanup(lambda: self.run_cli("stop"))
 
+    # WhiteBIT's two signed reads are POSTs that the recorder answers; they move nothing.
+    WHITEBIT_READS = ("/api/v4/main-account/address", "/api/v4/main-account/balance")
+
     def posts(self) -> list[dict]:
-        return [request for request in self.wire() if request["method"] != "GET"]
+        return [
+            request
+            for request in self.wire()
+            if request["method"] != "GET"
+            and not (request["id"] == "whitebit" and request["path"] in self.WHITEBIT_READS)
+        ]
 
     def test_real_form_is_matched_and_shown_once_and_nothing_leaves(self):
         self.unlock_from_card()
@@ -820,11 +828,13 @@ if __name__ == "__main__":
 
 
 class RealVenueTests(RealCcxtMcpTests):
-    """OKX, Bitget, Gate, KuCoin and MEXC through the pinned ccxt 4.5.85; WhiteBIT holds before a read.
+    """OKX, Bitget, Gate, KuCoin, MEXC and WhiteBIT through the pinned ccxt 4.5.85.
 
-    One operator session with the three passphrases typed and Gate's provisioning read allowed. The
-    venues answer from tests/real_venue_answers.py; the recorder refuses every non-GET request, so a
-    withdrawal ccxt builds after one approved card is recorded and never sent.
+    One operator session with the three passphrases typed and the Gate and WhiteBIT provisioning
+    reads allowed, plus the operator's local evidence files (WhiteBIT; Gate's key line). The venues
+    answer from tests/real_venue_answers.py; the recorder answers GETs and WhiteBIT's two signed read
+    POSTs only and refuses every other request, so a withdrawal ccxt builds after one approved card
+    is recorded and never sent.
     """
 
     test_real_server_end_to_end = None
@@ -833,12 +843,14 @@ class RealVenueTests(RealCcxtMcpTests):
     def setUp(self):
         super().setUp()
         (self.home / "recorder-venues.json").write_text(json.dumps(real_venue_answers.all_answers()))
+        for venue, data in all_evidence().items():
+            write_evidence(self.home, venue, data)
         self.session(
             "--keep",
             "--passphrase",
             "okx,bitget,kucoin",
             "--allow-provisioning",
-            "gate",
+            "gate,whitebit",
             passphrases=PASSPHRASES,
         )
         self.addCleanup(lambda: self.run_cli("stop"))
@@ -873,6 +885,8 @@ class RealVenueTests(RealCcxtMcpTests):
                 {"coin": "USDT", "network": "BNB Smart Chain(BEP20)"},
             ),
             ("mexc", "TON", "/api/v3/capital/deposit/address", {"coin": "USDT", "network": "Toncoin(TON)"}),
+            ("whitebit", "BEP20", "/api/v4/main-account/address", {}),
+            ("whitebit", "TON", "/api/v4/main-account/address", {}),
         ]
         host = self.host()
         for venue, code, path, query in cases:
@@ -881,6 +895,9 @@ class RealVenueTests(RealCcxtMcpTests):
                     self.set_answer("bitget", path, real_venue_answers.bitget_deposit_address(code))
                 if venue == "mexc":
                     self.set_answer("mexc", path, real_venue_answers.mexc(code)[path])
+                if venue == "whitebit":
+                    key = f"POST {path}"
+                    self.set_answer("whitebit", key, real_venue_answers.whitebit(code)[key])
                 before = len(self.requests_of(venue, path))
                 body, is_error, _ = host.tool_full(
                     "fundkit_deposit_address", {"exchange": venue, "network": code}, timeout=180
@@ -895,15 +912,21 @@ class RealVenueTests(RealCcxtMcpTests):
                 self.assertEqual(
                     {tuple(sorted(line["query"].items())) for line in sent}, {tuple(sorted(query.items()))}
                 )
-        body, is_error, _ = host.tool_full(
-            "fundkit_deposit_address", {"exchange": "whitebit", "network": "TON"}
-        )
-        self.assertTrue(is_error)
-        self.assertEqual(body["error"], "CONTRACT_NOT_PUBLISHED")
+                self.assertEqual(body["verification"], "conditional" if venue == "whitebit" else "native")
+                if venue == "whitebit":
+                    # The signed POST asks for USDT on exactly the requested network.
+                    built = json.loads(sent[-1]["body"])
+                    self.assertEqual((built["ticker"], built["network"]), ("USDT", code))
+                    self.assertEqual(built["request"], path)
         wire = self.wire()
-        self.assertEqual({line["method"] for line in wire}, {"GET"})
-        self.assertEqual([line for line in wire if line["id"] == "whitebit"], [])
-        for venue in ("okx", "bitget", "gate", "kucoin", "mexc"):
+        posts = {(line["id"], line["method"], line["path"]) for line in wire if line["method"] != "GET"}
+        self.assertEqual(posts, {("whitebit", "POST", "/api/v4/main-account/address")})
+        # MEXC apiKeyInfo asked about the profile's own key (recorded only as its hash).
+        info = self.requests_of("mexc", "/api/v3/apiKeyInfo")
+        self.assertTrue(info)
+        own = "sha256:" + sha256(DOPPLER_CONFIG["MEXC_APIKEY"])
+        self.assertEqual({line["query"]["accessKey"] for line in info}, {own})
+        for venue in ("okx", "bitget", "gate", "kucoin", "mexc", "whitebit"):
             key = sha256(DOPPLER_CONFIG[f"{venue.upper()}_APIKEY"])
             signed = [line for line in wire if line["id"] == venue and line["signed"]]
             self.assertTrue(signed, venue)
@@ -943,6 +966,13 @@ class RealVenueTests(RealCcxtMcpTests):
                 {"coin": "USDT", "netWork": "BSC", "amount": "25", "address": bsc},
             ),
             (
+                "whitebit",
+                "binance",
+                "BEP20",
+                "/api/v4/main-account/withdraw",
+                {"ticker": "USDT", "network": "BEP20", "amount": "25", "address": bsc},
+            ),
+            (
                 "bitget",
                 "okx",
                 "TON",
@@ -978,6 +1008,18 @@ class RealVenueTests(RealCcxtMcpTests):
                 built = json.loads(posts[0]["body"]) if posts[0]["body"] else posts[0]["query"]
                 for field, value in fields.items():
                     self.assertEqual(built.get(field), value, (field, built))
+                if source == "whitebit":
+                    # fundkit's uniqueId goes out with the request, and the unknown outcome names the
+                    # read-only reconciliation by that id.
+                    unique = "fundkit" + body["planId"].replace("-", "")
+                    self.assertEqual(built["uniqueId"], unique)
+                    self.assertEqual(result["reconcile"]["uniqueId"], unique)
+                    self.assertEqual(result["reconcile"]["read"]["arguments"]["params"], {"uniqueId": unique})
+                    self.assertEqual(body["readiness"], "conditional")
+                    # The source balance is the main account's, never the trade account's.
+                    paths = {line["path"] for line in self.wire() if line["id"] == "whitebit"}
+                    self.assertIn("/api/v4/main-account/balance", paths)
+                    self.assertNotIn("/api/v4/trade-account/balance", paths)
                 # The recorder refused the request like a lost connection: never sent, never again.
                 self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
                 again, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]})
@@ -985,8 +1027,16 @@ class RealVenueTests(RealCcxtMcpTests):
                 self.assertEqual(len([line for line in self.posts() if line["id"] == source]), 1)
         self.assert_no_files_with_secrets()
 
+    # WhiteBIT's two signed reads are POSTs that the recorder answers; they move nothing.
+    WHITEBIT_READS = ("/api/v4/main-account/address", "/api/v4/main-account/balance")
+
     def posts(self) -> list[dict]:
-        return [request for request in self.wire() if request["method"] != "GET"]
+        return [
+            request
+            for request in self.wire()
+            if request["method"] != "GET"
+            and not (request["id"] == "whitebit" and request["path"] in self.WHITEBIT_READS)
+        ]
 
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()
