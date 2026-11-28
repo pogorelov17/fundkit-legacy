@@ -64,12 +64,10 @@ rules (not a measured result):
 
 - Every API route uses the common setup and, depending on the venues, venue-specific facts; none
   runs on live fields alone.
-- WhiteBIT as source is planned only with a fresh withdrawable line in the operator's
-  [evidence file](#operator-evidence) that shows nothing held back (WhiteBIT's withdrawable-balance
-  endpoint is not in ccxt 4.5.85, `main_balance` includes held deposits, and the account-wide
-  `availableBalanceStable` is a stable-coin equivalent, never USDT). Otherwise the route holds with
-  `reasons[].manual`: the [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui)
-  in WhiteBIT's UI, with B's recipient still read natively and B's deposit still matched by hash.
+- WhiteBIT as source: the native tools read the withdrawable USDT live and bound it without any rate
+  ([withdrawable USDT](#withdrawable-usdt)); an amount above that bound holds
+  `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`. The agent procedures (no native tools) still use the
+  [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui) in WhiteBIT's UI.
 - Into Binance, MEXC and Gate (multi-chain address response) the minimum is unknown: the plan
   carries the 1 USDT recommendation, not a check. Into KuCoin the deposit fee holds the route
   unless the user supplies it as a per-plan human-read fact.
@@ -99,7 +97,7 @@ pinned ccxt-mcp 0.1.3 / ccxt 4.5.85 for the reads and the withdrawal it builds
 | Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | the key read has no permission fields, so the withdrawal right is the `key` line of the operator's [evidence file](#operator-evidence), in the record bound to this key whose `binding.account.id` is the `user_id` this key check shows (`readiness: conditional`; missing, stale, unsafe, not imported, bound to another key or another user ID: `SOURCE_KEY_RIGHT_UNKNOWN`, with `evidence` naming why; `withdraw: false`: `SOURCE_KEY_CANNOT_WITHDRAW`); `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance |
 | KuCoin (classic) | account mode `selfAccountMode` must be `CLASSIC` (`utaPrivateGetAccountMode`); key `permission` has `General`; v3 currency chain (contract, `isDepositEnabled`, `needTag`); v3 address: exactly one row, `chainId`, `currency` USDT, full contract, `expirationDate` 0, `memo` present; `min` `depositMinSize` (`null`: unknown); `d` = `depositFeeRate` × amount only with a decimal rate and an empty `depositTierFee`, else `DEPOSIT_FEE_UNKNOWN` (the live shape of 2026-11-25 has both `null`, so routes into KuCoin hold there; the address is still shown) | mode `CLASSIC`; `permission` has `Withdrawal`; `isWithdrawEnabled`, `withdrawFeeRate` 0, `withdrawalMinFee`, `withdrawalMinSize`, `maxWithdraw`, step from `withdrawPrecision`; main balance |
 | MEXC | config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | key right from GET `/api/v3/apiKeyInfo` (`spotPrivateGetApiKeyInfo`): the session adds this profile's own `accessKey`, the answer's `apikey` must be that key (it arrives redacted, `[redacted:apiKey]`), and its `permissions` must contain `SPOT_WITHDRAW_WRITE`; a list without it or the account flag `canWithdraw: false` holds `SOURCE_KEY_CANNOT_WITHDRAW`; a failed, foreign or permission-less answer `SOURCE_KEY_RIGHT_UNKNOWN`; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`, step `withdrawIntegerMultiple` (`null`: `SOURCE_FIELDS`); spot balance |
-| WhiteBIT (conditional) | [evidence file](#operator-evidence) first, before credentials and before the address read: entity `WhiteBIT.com` outside the EEA and Turkey, a fresh `deposit` contract pin for the network equal to the reference contract; public `assets` (`can_deposit`, `networks.deposits`, `is_memo`) and `fee` row `USDT (<NET>)` (`ticker`, `is_depositable`); provisioning read `fetchDepositAddress {network}` (`--allow-provisioning whitebit`): `account.address`, `account.memo` (TON, or `is_memo: true`: required), unified and raw equal; `d` `required.fixedFee` (nonzero `flexFee`: `DEPOSIT_FEE_UNKNOWN`), `required.maxAmount` 0, `min` `required.minAmount` | evidence (the record bound to this key and role, from a file the operator imported): entity, a fresh `withdraw` contract pin, `key.withdraw: true`, `addressAllowlist` (on: the recipient, memo and network must be listed), `withdrawLimit` (USDT or `none`), WhiteBIT's withdrawable-balance response at most 30 minutes old; `can_withdraw`, `networks.withdraws`, `is_withdrawal` and `is_api_withdrawal`, `withdraw.fixed` (nonzero `flex`: `FEE_NOT_EXACT`), `min_amount`, `max_amount` (0: none), step from `currency_precision`; main balance `fetchBalance {account: main}`; available = min(`assets.USDT`, main) only when `lockedBalanceStable` is 0 and `availableBalanceStable` equals `totalBalanceStable`, otherwise `WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED` with the manual route ([withdrawable line](#withdrawable-line)); fee model `included` (ccxt sends the gross `/main-account/withdraw`); `params {"uniqueId": "fundkit<plan id>"}`, reconciled read-only by that id |
+| WhiteBIT (conditional) | [evidence file](#operator-evidence) first, before credentials and before the address read: entity `WhiteBIT.com` outside the EEA and Turkey, a fresh `deposit` contract pin for the network equal to the reference contract; public `assets` (`can_deposit`, `networks.deposits`, `is_memo`) and `fee` row `USDT (<NET>)` (`ticker`, `is_depositable`); provisioning read `fetchDepositAddress {network}` (`--allow-provisioning whitebit`): `account.address`, `account.memo` (TON, or `is_memo: true`: required), unified and raw equal; `d` `required.fixedFee` (nonzero `flexFee`: `DEPOSIT_FEE_UNKNOWN`), `required.maxAmount` 0, `min` `required.minAmount` | one-time enrollment facts from the [evidence file](#operator-evidence) (the record bound to this key and role, from a file the operator imported): entity, a fresh `withdraw` contract pin, `key.withdraw: true`; `can_withdraw`, `networks.withdraws`, `is_withdrawal` and `is_api_withdrawal`, `withdraw.fixed` (nonzero `flex`: `FEE_NOT_EXACT`), `min_amount`, `max_amount` (0: none), step from `currency_precision`; the withdrawable USDT read live by `fundkit_typed_read` (main balance, withdrawable balance, main balance again) and bounded without a rate ([withdrawable USDT](#withdrawable-usdt): `INSUFFICIENT_BALANCE`, `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`, `WITHDRAWABLE_UNREADABLE`, `READS_DISAGREE`), read again before the card and after the approval (`SOURCE_RECHECK_FAILED`); fee model `included` (ccxt sends the gross `/main-account/withdraw`); `params {"uniqueId": "fundkit<plan id>"}`, reconciled read-only by that id |
 
 A source's withdrawal right is read on every prepare and again on the plan profile right before the
 withdrawal. Only a right shown as granted authorizes either: a right shown as missing holds
@@ -127,28 +125,51 @@ to the same key, unchanged, in a file still imported and inside its maximum age
 (`OPERATOR_EVIDENCE_CHANGED`, `_STALE`, `_BINDING_MISMATCH`, `_NOT_IMPORTED`; nothing is sent). A
 source key rotated after the prepare sends nothing (`CREDENTIALS_CHANGED`).
 
+**Enrollment versus per-transfer input.** Every operator fact still read is a one-time enrollment
+fact about the account or its key, never a value of one transfer: WhiteBIT's entity, its USDT
+contract pins per network and direction, and as source its key's withdrawal right; Gate's key
+withdrawal right as source. Each answer says so in `operatorInputs`: `enrollment` names these facts,
+`perTransfer` lists any operator-typed per-transfer value, and is empty on every route. Each
+transfer's own inputs are the request (`from`, `to`, `amount`, optionally `network`); every amount,
+fee, minimum, limit, balance and venue state is read live. The one-time enrollment per account, and
+why it is not automatic:
+
+| Venue, side | Enrollment fact | Why no API read replaces it |
+|---|---|---|
+| WhiteBIT, both | `entity`: `WhiteBIT.com`, jurisdiction outside the EEA and Turkey | no WhiteBIT read names the account's entity or country; EEA accounts cannot deposit or withdraw USDT |
+| WhiteBIT, both | `contracts[]`: the USDT contract per network and direction | no WhiteBIT API (assets, fee, address) publishes a token contract |
+| WhiteBIT, source | `key.withdraw` | WhiteBIT documents no read of a main-account key's permissions (only sub-account keys are listed, by the main account) |
+| Gate, source | `key.withdraw` | Gate's `GET /account/main_keys` (in ccxt 4.5.85 as `privateAccountGetMainKeys`) lists `perms` whose documented names (`wallet`, `spot`, `futures`, `delivery`, `earn`, `custody`, `options`, `account`, `loan`, `margin`, `unified`, `copy`, …; [gateapi-go v7.2.184 `AccountKeyInfoPerms`](https://github.com/gate/gateapi-go/blob/master/docs/AccountKeyInfoPerms.md), updated 2026-09-17) include no withdrawal permission |
+
+Each is bound to the key fingerprint, has its maximum age (entity and pins 90 days, key 30 days) and
+is imported once per session by the operator in a terminal ([import](#import-into-the-session)).
+Gate and WhiteBIT as destination also need the session's provisioning consent
+(`--allow-provisioning`), given once when the session starts.
+
 Offline outcome, measured with synthetic fixtures through `fundkit_transfer_prepare` (all 56 directed
 pairs, 25 USDT, no network given) in one operator session with the three passphrases and
 `--allow-provisioning gate,whitebit` (`tests/test_evidence_binding.py`, `ScenarioMatrixTests`).
-`ready` is native, `conditional` is ready on operator evidence, `manual` is a hold that offers
-WhiteBIT's own withdrawal form, `held` is any other hold. The 36 pairs that touch neither WhiteBIT
-nor a Gate source are `ready` in every scenario.
+`ready` is native, `conditional` is ready on live reads plus the one-time enrollment facts,
+`manual` is a hold that offers a manual route (none is left), `held` is any other hold. The 36 pairs
+that touch neither WhiteBIT nor a Gate source are `ready` in every scenario, and no ready pair in any
+scenario has an entry in `operatorInputs.perTransfer`.
 
 | Scenario | ready | conditional | manual | held | holds |
 |---|---|---|---|---|---|
 | no evidence files | 36 | 0 | 0 | 20 | WhiteBIT pairs `OPERATOR_EVIDENCE_MISSING` before credentials (14); Gate sources `SOURCE_KEY_RIGHT_UNKNOWN` (6) |
-| evidence files written, not imported | 36 | 0 | 0 | 20 | into WhiteBIT `OPERATOR_EVIDENCE_NOT_IMPORTED`; WhiteBIT and Gate sources `SOURCE_KEY_RIGHT_UNKNOWN` with `evidence: OPERATOR_EVIDENCE_NOT_IMPORTED` |
-| imported; WhiteBIT withdrawable line = WhiteBIT's documented example response | 36 | 13 | 7 | 0 | every WhiteBIT source: `WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED` with `manual` |
-| imported; WhiteBIT line with nothing held back (`lockedBalanceStable` 0) | 36 | 20 | 0 | 0 | none |
-| account B's keys (WhiteBIT, Gate) with account A's evidence | 36 | 0 | 0 | 20 | into WhiteBIT `OPERATOR_EVIDENCE_BINDING_MISMATCH`; sources `SOURCE_KEY_RIGHT_UNKNOWN` with that `evidence` |
+| evidence files written, not imported | 36 | 0 | 0 | 20 | into WhiteBIT `OPERATOR_EVIDENCE_NOT_IMPORTED` (6); WhiteBIT and Gate sources `SOURCE_KEY_RIGHT_UNKNOWN` with `evidence: OPERATOR_EVIDENCE_NOT_IMPORTED` (14) |
+| imported; WhiteBIT nothing held back | 36 | 20 | 0 | 0 | none |
+| imported; WhiteBIT's documented example (partially locked), main 300 USDT | 36 | 20 | 0 | 0 | none: the 25 USDT are within the proven 206.550640348154 USDT |
+| imported; WhiteBIT USDT fully held back (`assets.USDT` 0) | 36 | 13 | 0 | 7 | every WhiteBIT source `INSUFFICIENT_BALANCE` |
+| imported; WhiteBIT withdrawable read failing | 36 | 13 | 0 | 7 | every WhiteBIT source `WITHDRAWABLE_UNREADABLE` |
+| account B's keys (WhiteBIT, Gate) with account A's evidence | 36 | 0 | 0 | 20 | into WhiteBIT `OPERATOR_EVIDENCE_BINDING_MISMATCH` (6); sources `SOURCE_KEY_RIGHT_UNKNOWN` with that `evidence` (14) |
 
 `fundkit_deposit_address` verifies all four chains on all eight venues (32 of 32; WhiteBIT
 `conditional`, the rest `native`) when the WhiteBIT file is imported and bound to the key. These are
-synthetic fixtures: no route is shown production-ready by them. In particular, a real WhiteBIT
-account with deposits still held back holds as a source (the documented example does), and the
-eligible case rests on the reading of WhiteBIT's field definitions given
-[below](#withdrawable-line). In a session started from a card (no provisioning consent), routes into
-Gate and WhiteBIT hold `PROVISIONING_NOT_AUTHORIZED`.
+synthetic fixtures: no route is shown production-ready by them, and no live WhiteBIT answer was seen.
+A real WhiteBIT source whose USDT is held back, or whose amount is above the proven bound, holds with
+the exact reason. In a session started from a card (no provisioning consent), routes into Gate and
+WhiteBIT hold `PROVISIONING_NOT_AUTHORIZED`.
 
 Recipient reads (Scenario 1, 8 venues × 4 networks) rely on the profile's registration line, and
 on Gate, MEXC and WhiteBIT also on the key-rights line (MEXC and WhiteBIT also the IP line; Gate
@@ -184,8 +205,8 @@ connected profile's key, whose `roles` include the profile's role and, on Gate, 
 the user ID its key check showed. The broker never picks or trusts a record itself. No record for the
 key holds `OPERATOR_EVIDENCE_BINDING_MISMATCH` (the answer names the connected key's fingerprint and
 the bound ones); another role, platform or Gate user ID holds `OPERATOR_EVIDENCE_SCOPE`. So account
-B's key never uses account A's rights, jurisdiction, limits, allowlist, withdrawable line or
-contract pins, and a rotated key uses nothing until the operator binds it.
+B's key never uses account A's rights, jurisdiction or contract pins, and a rotated key uses nothing
+until the operator binds it.
 
 **Rotation.** After an API key is rotated (or the Doppler config points at another account), the
 operator reads that account's facts again for the new key, sets the record's `keyFingerprint` to the
@@ -197,8 +218,8 @@ to the key the recipient was read with.
 **Legacy files.** A version 1 file (facts at the top level, bound to no key, as round 4 of this
 change documented it) holds `OPERATOR_EVIDENCE_UNBOUND` and cannot be imported. To migrate: run
 `fundkit evidence fingerprint <venue>`, move the facts into `accounts[0]` with a `binding`, set
-`version` to 2, replace a round-4 withdrawable line with WhiteBIT's response ([below](#withdrawable-line)),
-and import the file.
+`version` to 2, and import the file. A `withdrawable` section, `addressAllowlist` or `withdrawLimit`
+left in a file is not read ([withdrawable USDT](#withdrawable-usdt)).
 
 ### Import into the session
 
@@ -231,39 +252,89 @@ the operator's shell.
 |---|---|---|---|---|
 | `entity` | WhiteBIT, both directions | `name` exactly `WhiteBIT.com`, `jurisdiction` ISO 3166-1 alpha-2 outside the EEA (EU, IS, LI, NO) and TR, `source`, `checkedAt` | WhiteBIT's account verification (KYC) page for the platform and country; the compliance rule is WhiteBIT's compliance page | 90 days |
 | `contracts[]` | WhiteBIT | one per `network` (`TRC20`, `BEP20`, `ERC20`, `TON`) and `direction` (`deposit`, `withdraw`): `contract` (must be the reference contract; the counterparty venue's own API must publish the same one on every route), `explorer` (the https page it was read on, which names the contract), `source`, `pinnedAt` | WhiteBIT's balances page, the chain icon next to the ticker, which opens the network's explorer (help articles [16546110583965](https://help.whitebit.com/hc/en-gb/articles/16546110583965) and [14857492129821](https://help.whitebit.com/hc/en-gb/articles/14857492129821): "check the network browser of each individual coin by clicking on the chain icon next to the ticker on the balances page") | 90 days |
-| `key` | Gate and WhiteBIT as source | `withdraw` (`true` or `false`), `source`, `checkedAt`; WhiteBIT also `addressAllowlist` (`{"enabled": false}` or `{"enabled": true, "entries": [{"network", "address", "memo"}]}`) and `withdrawLimit` (`{"remaining": "<n>", "unit": "USDT"}` or `{"none": true}`) | `withdraw`: the key's permissions on the venue's API key page (WhiteBIT: [whitebit.com/settings/api](https://whitebit.com/settings/api), permission `Withdraw`, per WhiteBIT's [security best practices](https://docs.whitebit.com/best-practices/security)). **Unresolved:** WhiteBIT's published docs describe no per-key withdrawal address allowlist or withdrawal limit, so fundkit has no documented field for `addressAllowlist` or `withdrawLimit`; the operator states what the key settings page shows, and a missing statement holds (`ALLOWLIST_UNKNOWN`, `WITHDRAW_LIMIT_UNKNOWN`) | 30 days |
-| `withdrawable` | WhiteBIT as source | `response` (WhiteBIT's answer, unchanged), `source`, `readAt` | the account-authenticated `POST /api/v4/main-account/withdrawable-balance`, signed with the bound key (not in ccxt 4.5.85; WhiteBIT's UI shows no equivalent figures in its documented withdrawal steps) | 30 minutes |
+| `key` | Gate and WhiteBIT as source | `withdraw` (`true` or `false`), `source`, `checkedAt` | the key's permissions on the venue's API key page (WhiteBIT: [whitebit.com/settings/api](https://whitebit.com/settings/api), permission `Withdraw`, per WhiteBIT's [security best practices](https://docs.whitebit.com/best-practices/security)). `addressAllowlist` and `withdrawLimit` (round 4) are no longer read: WhiteBIT documents neither, and an operator-typed limit is not evidence | 30 days |
 
-### Withdrawable line
+### Withdrawable USDT
 
-WhiteBIT documents the response of `POST /api/v4/main-account/withdrawable-balance`
-([reference](https://docs.whitebit.com/api-reference/account-wallet/withdrawable-balance), read
-2026-11-28, no page date) as `totalBalanceStable`, `lockedBalanceStable` and `availableBalanceStable`
-(strings, "in a stable-coin equivalent") and `assets` ("Free amount per currency, in that currency's
-own units"; a currency with neither a balance nor a hold is omitted). It says: "Two limits apply at
-once — the free amount of the currency itself, shown in `assets`, and the free value of the whole
-account, shown in `availableBalanceStable`. Whichever is smaller decides."
+WhiteBIT's withdrawable USDT is read live, automatically, never from the evidence file. The session
+sends two fixed signed reads that ccxt 4.5.85 does not provide, `fundkit_typed_read`
+([`lib/venues/typed-reads.mjs`](../lib/venues/typed-reads.mjs)), from the profile process that holds
+the key. That process runs the pinned ccxt-mcp in fundkit's profile host
+([`lib/session/ccxt-host.mjs`](../lib/session/ccxt-host.mjs)), so each read is signed by ccxt's own
+WhiteBIT signer, on the account's own ccxt instance: the same key, the same host
+(`https://whitebit.com/api/v4`), the same rate limiter and the same nonce counter as every other call
+of that account. The host also sends that instance's signed requests one at a time, so a later nonce
+never reaches WhiteBIT before an earlier one (WhiteBIT requires each nonce to be larger than the
+previous one; ccxt keeps the counter per instance). The tool takes only `{account, read}` with a
+listed read name: no path, method or parameter comes from the caller, and the session forwards it
+only on a source profile of that venue (and on its plan profile, for the re-read). It runs only on
+the pinned ccxt-mcp 0.1.3, ccxt 4.5.85 and MCP SDK 1.32.2, checked from their package manifests
+(ccxt 4.5.85's own `version` constant reads `4.5.84`), otherwise `PIN_MISMATCH`.
 
-fundkit never takes the stable-coin equivalent as USDT. So:
+The reads, in order, all signed POSTs:
 
-- **Qualifies** only when nothing is held back: `lockedBalanceStable` is `0` and
-  `availableBalanceStable` equals `totalBalanceStable`. `totalBalanceStable` is the value of the main
-  and trade balances, which contain the USDT, so the account-wide figure cannot then be the smaller
-  limit, and the USDT limit is `assets.USDT` (USDT units; absent: 0). The available amount is
-  `min(assets.USDT, the main balance read now)`, because `assets` also counts the trade balance and
-  the API withdraws from the main balance. This reading of the field definitions is fundkit's (no
-  WhiteBIT sentence says it in these words); to drop it, make `withdrawable` in
-  `lib/venues/evidence.mjs` always hold.
-- **Holds** otherwise, `WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED`, whatever `assets.USDT` says: WhiteBIT's
-  own example (`totalBalanceStable` 795.738, `lockedBalanceStable` 247.869, `availableBalanceStable`
-  547.869, `assets.USDT` 300) holds. The hold carries `manual`: WhiteBIT's own withdrawal form, as
-  [help article 14857492129821](https://help.whitebit.com/hc/en-gb/articles/14857492129821) (updated
-  2026-11-13) describes it (Balances > Wallet > Main, USDT, Withdraw, network, fee currency,
-  address, amount, fee switch, Continue, e-mail code and 2FA or passkey, History > Withdrawals),
-  where WhiteBIT itself decides whether the amount is withdrawable. A missing line
-  (`WITHDRAWABLE_NOT_VISIBLE`) carries the same manual route.
-- The round-4 shape (`USDT`, `pendingDeposit`, `availableBalanceStable {value, unit}`) is not
-  WhiteBIT's and is `OPERATOR_EVIDENCE_INVALID`.
+1. `POST /api/v4/main-account/balance` without `ticker`
+   ([reference](https://docs.whitebit.com/api-reference/account-wallet/main-balance), read
+   2026-11-28): USDT `main_balance` M and `pending_deposit_amount` P, "Part of `main_balance` that
+   comes from deposits credited before the network fully confirmed them. Tradable, but until
+   confirmation completes it cannot be withdrawn". ccxt's own `fetchBalance` is not used: ccxt 4.5.85
+   reports `main_balance`, held deposits included, as free, and drops `pending_deposit_amount`.
+2. `POST /api/v4/main-account/withdrawable-balance`
+   ([reference](https://docs.whitebit.com/api-reference/account-wallet/withdrawable-balance), read
+   2026-11-28, no page date): `totalBalanceStable` T ("Total value of the main and trade balances, in
+   a stable-coin equivalent"), `lockedBalanceStable` L, `availableBalanceStable` A ("Value that can
+   still be withdrawn, in a stable-coin equivalent. Never negative.") and `assets` ("Free amount per
+   currency, in that currency's own units"; "Currencies with neither a balance nor a hold are
+   omitted").
+3. The main balance again. M and P must be unchanged (`READS_DISAGREE` otherwise), so read 2 saw the
+   same USDT holdings.
+
+WhiteBIT: "Two limits apply at once — the free amount of the currency itself, shown in `assets`, and
+the free value of the whole account, shown in `availableBalanceStable`. Whichever is smaller
+decides." A withdrawal also debits the main balance. So a USDT amount X is withdrawable when (a)
+X ≤ M − P, (b) X ≤ `assets.USDT` (absent: 0), and (c) the value of X is at most A.
+
+fundkit never converts (c) with a rate, never takes a stable-coin equivalent as USDT and invents no
+price. Instead it proves (c) from WhiteBIT's own figures: the M USDT on the main balance are part of
+the balances that T values, and no balance has a negative value, so the value of M USDT is at most
+T, and the value of one USDT at most T / M. Hence the value of X is at most X · T / M, and (c) holds
+for every X ≤ A · M / T. The stable figures are decimal strings of limited precision, so fundkit
+takes A one unit of its last printed digit lower and T one unit higher; whatever rounding WhiteBIT
+applies, the exact figures lie inside:
+
+- account bound = ⌊(A − ulp(A)) · M / (T + ulp(T))⌋;
+- with nothing held back (L = 0 and A = T exactly), (c) follows from (a) alone: the value of X is at
+  most the value of M USDT, at most T = A, so the bound is M.
+
+Outcomes, all through `fundkit_transfer_prepare`:
+
+| Case | Result |
+|---|---|
+| X ≤ min(M − P, `assets.USDT`) and X ≤ the account bound | `ready` (`conditional` only on the enrollment facts); the plan shows `withdrawable` and keeps every figure in `sourceFacts.withdrawable` |
+| X above M − P or above `assets.USDT` (deposits held, too little USDT) | `INSUFFICIENT_BALANCE` |
+| X within those, above the account bound | `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`: not shown as withdrawable; a smaller amount, or the same once the deposits are confirmed, can be planned |
+| a read fails or answers outside the documented shape (a non-string figure, A or L above T, P above M, no USDT entry on the main balance) | `WITHDRAWABLE_UNREADABLE` |
+| M or P changed between reads 1 and 3 | `READS_DISAGREE` |
+
+**WhiteBIT's own example**, the partially locked account (`totalBalanceStable` 795.738,
+`lockedBalanceStable` 247.869, `availableBalanceStable` 547.869, `assets` `{"ETH": "0.1", "USDT":
+"300"}`), on a main balance of 300 USDT with nothing pending: free USDT is 300, the account bound is
+⌊547.868 · 300 / 795.739⌋ = 206.550640348154 USDT. 25 or 206.55 USDT are planned; 206.56 and 300
+hold `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`; 300.5 holds `INSUFFICIENT_BALANCE`. Tested offline through
+the public tool and with the real pinned signer (`tests/test_venues.py`
+`test_documented_partially_locked_example_has_a_provable_eligible_amount`,
+`tests/test_real_ccxt_mcp.py` `RealVenueTests`).
+
+**Before sending.** Through the plan profile, the three reads run again before the card and once more
+after the approval. The plan's debit must still be within the free USDT and the account bound, or
+nothing is sent (`SOURCE_RECHECK_FAILED`).
+
+**What prepare cannot see.** WhiteBIT documents no read for these account states, so no plan can
+show them: a daily or monthly withdrawal limit reached and the 72-hour withdrawal restriction after a
+password or 2FA change (WhiteBIT refuses the withdraw request with `code: 0`; nothing moves, and the
+result is `rejected`), and a destination blocked by compliance (accepted, then `AML_FROZEN` pending
+review; found by `uniqueId` in the history). fundkit does not ask the operator to type a limit: a
+typed limit is not evidence.
 
 ```json
 {
@@ -284,13 +355,7 @@ fundkit never takes the stable-coin equivalent as USDT. So:
           "explorer": "https://bscscan.com/token/0x55d398326f99059fF775485246999027B3197955",
           "source": "WhiteBIT balances page, USDT, network chain icon", "pinnedAt": "<UTC>" }
       ],
-      "key": { "withdraw": true, "source": "whitebit.com/settings/api", "checkedAt": "<UTC>",
-               "addressAllowlist": { "enabled": false }, "withdrawLimit": { "none": true } },
-      "withdrawable": {
-        "response": { "totalBalanceStable": "<s>", "lockedBalanceStable": "<s>", "availableBalanceStable": "<s>",
-                      "assets": { "USDT": "<s>" } },
-        "source": "POST /api/v4/main-account/withdrawable-balance, signed with the bound key", "readAt": "<UTC>"
-      }
+      "key": { "withdraw": true, "source": "whitebit.com/settings/api", "checkedAt": "<UTC>" }
     }
   ]
 }
@@ -583,7 +648,8 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
 |---|---|---|
 | network data | `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetFee"}` and `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetAssets"}` | fee: `"USDT (<NET>)"` with `ticker`, `is_depositable`, `is_withdrawal`, `is_api_withdrawal`, `withdraw.min_amount`, `withdraw.max_amount`, `withdraw.fixed`, `withdraw.flex`, `deposit.min_amount`; assets: `USDT.can_deposit`, `can_withdraw`, `networks.deposits`, `networks.withdraws`, `currency_precision`, `is_memo`; **no contract** in either |
 | recipient read | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchDepositAddress","args":["USDT"],"params":{"network":"<NET>"},"includeInfo":true}` | only with provisioning consent ([above](#provisioning-reads)) and after the evidence checks; sends a signed `POST /api/v4/main-account/address` with `ticker` and `network` (verified offline with the pinned ccxt); `info.account.address`, `info.account.memo`, `info.required.minAmount`, `maxAmount`, `fixedFee`, `flexFee` |
-| source balance | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchBalance","params":{"account":"main"}}` | signed `POST /api/v4/main-account/balance`; `main_balance`. Not `type: main`: ccxt 4.5.85 strips `type` and then reads `/trade-account/balance` (verified offline) |
+| source amount (native tools) | `fundkit_typed_read {"account":"<alias>","read":"mainBalance"}`, `{"read":"withdrawableBalance"}`, then `mainBalance` again | the session's typed reads, signed on the account's own ccxt instance: `POST /api/v4/main-account/balance` (no `ticker`; `main_balance`, `pending_deposit_amount`) and `POST /api/v4/main-account/withdrawable-balance`; bounded as in [withdrawable USDT](#withdrawable-usdt) (verified offline with the pinned signer) |
+| source balance (agent procedures) | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchBalance","params":{"account":"main"}}` | signed `POST /api/v4/main-account/balance`; ccxt's `free` is `main_balance`, held deposits included, so it is not a withdrawable amount. Not `type: main`: ccxt 4.5.85 strips `type` and then reads `/trade-account/balance` (verified offline) |
 | withdrawal | `withdraw` with `network: "<NET>"`, `tag` = memo, `params {"uniqueId":"fundkit<plan id>"}` | ccxt sends the gross `POST /api/v4/main-account/withdraw` (WhiteBIT: "If you want fee to be added to the specified amount, you need to use" `/withdraw-pay`, which ccxt does not call), so the fee comes out of the amount. The response is `[]`; WhiteBIT says to check the request by `uniqueId` in the history, which `fetchWithdrawals ["USDT"] {"uniqueId": …}` reads |
 
 - WhiteBIT signs every private read as a POST, and `call_implicit_get` refuses POST endpoints. So
@@ -602,17 +668,16 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   EEA and Turkey deposits can be frozen for the travel rule. The entity line must name
   `WhiteBIT.com` with a jurisdiction outside the EEA and Turkey; otherwise hold, in both
   directions (verified offline with Poland, Norway, Turkey and Germany).
-- **Key, allowlist, limit.** No key-metadata read exists in ccxt 4.5.85, so the key's withdrawal
-  right, its address allowlist and its withdrawal limit come from the evidence file, in the record
-  bound to the connected key; any of them missing or stale holds. ccxt 4.5.85 has no WhiteBIT
+- **Key right.** WhiteBIT documents no read of a main-account key's permissions, so the key's
+  withdrawal right is a one-time enrollment fact in the evidence file, in the record bound to the
+  connected key; missing or stale holds (`SOURCE_KEY_RIGHT_UNKNOWN`). WhiteBIT documents no per-key
+  address allowlist or withdrawal limit, and fundkit asks for neither. ccxt 4.5.85 has no WhiteBIT
   account read either, so the record's account is what the operator states (`identity:
   operator-stated`); the key fingerprint is what ties it to the connection.
 - **Withdrawable amount.** `main_balance` includes deposits that are still held back (WhiteBIT
   changelog, 2026-09-30: `pending_deposit_amount` is "the part of `main_balance` that is still held
-  back"), and POST `/api/v4/main-account/withdrawable-balance` is not in ccxt 4.5.85. Its
-  `availableBalanceStable` is a stable-coin equivalent of the whole account, not USDT; see
-  [withdrawable line](#withdrawable-line) for when a source qualifies and the manual route when it
-  does not.
+  back"). The native tools read `pending_deposit_amount` and WhiteBIT's withdrawable-balance answer
+  live, and bound the amount without a rate: [withdrawable USDT](#withdrawable-usdt).
 - **Memo.** WhiteBIT adds `memo` only when the currency needs one ("Memo if currency requires
   memo"). A TON deposit needs one, so a TON address without a memo holds, as does any chain while
   `is_memo` is true. A memo is kept exactly, leading zeros included.

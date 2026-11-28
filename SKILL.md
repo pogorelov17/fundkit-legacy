@@ -169,9 +169,11 @@ Each record is bound to one API key (its fingerprint) and, on Gate, to the accou
 session uses only the record bound to the connected key, from a file the operator imported. A hold
 that names it (`OPERATOR_EVIDENCE_MISSING`, `_STALE`, `_INVALID`, `_UNSAFE`, `_CHANGED`,
 `_NOT_IMPORTED`, `_UNBOUND`, `_BINDING_MISMATCH`, `_SCOPE`, or a reason's `evidence` field) is
-reported as is, with its message (it says what the operator does). A WhiteBIT source that holds with
-`reasons[].manual` (`WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED`) can only be withdrawn in WhiteBIT's own
-form: show those steps only if the user asks, as with any manual flow. Tell
+reported as is, with its message (it says what the operator does). Those facts are one-time
+enrollment facts (`operatorInputs.enrollment`); no route asks for a per-transfer value
+(`operatorInputs.perTransfer` is empty): never ask the user for an amount, balance, limit or receipt
+to get a route past a hold. A WhiteBIT source's withdrawable USDT is read live; an amount above what
+fundkit can prove holds `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN` (a smaller amount can be planned). Tell
 the user the exact reason of every hold; use the manual flows below only if the user asks for them.
 
 ## Hard rules

@@ -67,9 +67,11 @@ ends: Binance, Bybit, OKX, Bitget, Gate, KuCoin and MEXC from live reads, and Wh
 a source) also from the operator's local evidence file, marked `conditional`
 ([operator evidence](references/recipients.md#operator-evidence)): each record is bound to one API
 key's fingerprint (`fundkit evidence fingerprint <venue>`) and is used only after the operator imports
-the file into the session from a terminal (`fundkit evidence import <venue>`). A WhiteBIT source
-holds, with WhiteBIT's own withdrawal form as the manual route, unless WhiteBIT's withdrawable-balance
-response shows nothing held back. Gate and WhiteBIT as
+the file into the session from a terminal (`fundkit evidence import <venue>`). Those are one-time
+enrollment facts (entity, contract pins, key rights); every amount is read live, and no transfer asks
+for an operator-typed value. A WhiteBIT source's withdrawable USDT is read automatically (main balance
+and withdrawable balance, signed in the session) and bounded without any exchange rate
+([withdrawable USDT](references/recipients.md#withdrawable-usdt)). Gate and WhiteBIT as
 destination run only in a session started with `--allow-provisioning` for that venue
 ([by venue](references/recipients.md#native-tools-by-venue)).
 

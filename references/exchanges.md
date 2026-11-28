@@ -241,7 +241,7 @@ Account test. Read the mode and the available amount with unified methods and
 | Gate | raw `fetchBalance` (classic or unified) | raw `fetchBalance` | spot / spot |
 | OKX | `fetchAccounts` (raw `acctLv`) | raw `fetchBalance` `type: funding\|trading` | funding / funding |
 | Bitget | raw `fetchBalance` (classic or `uta`) | raw `fetchBalance` | spot / spot (`uta` from the plan) |
-| WhiteBIT | — | `fetchBalance {"account":"main"}` gives `main_balance` (not `type: main`, which ccxt 4.5.85 strips and then reads the trade account; verified offline), which includes held deposits; the withdrawable amount is the operator's fresh [evidence](recipients.md#operator-evidence) line bounded by main minus the held part: otherwise hold | main / main |
+| WhiteBIT | — | `fetchBalance {"account":"main"}` gives `main_balance` (not `type: main`, which ccxt 4.5.85 strips and then reads the trade account; verified offline), which includes held deposits, so the native tools read the raw main balance (`pending_deposit_amount`) and the withdrawable balance with the session's typed reads instead ([withdrawable USDT](recipients.md#withdrawable-usdt)) | main / main |
 | MEXC | — | raw `fetchBalance` | spot / spot |
 | KuCoin | `fetchAccounts` (classic or UTA) | raw `fetchBalance` | main / main |
 

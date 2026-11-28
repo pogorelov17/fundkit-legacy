@@ -195,7 +195,7 @@ every call, whatever the key could do:
 |---|---|---|
 | deposit-only (`<ex>-dst`) | `get_safety_status`, `list_accounts`, `get_balance`; `call_read_method` `fetchBalance`, `fetchDepositWithdrawFee`, `fetchAccounts`, `fetchDeposits`, `fetchDepositAddress`, `fetchDepositAddressesByNetwork`; `call_implicit_get` only the venue's documented key-check, network-data and recipient endpoints. Always `dryRun: true`, `maxTransferValue: 10` | `withdraw`, `transfer`, every other method |
 | settlement (`<ex>-settle`) | the same state and network reads, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, Gate's transfer-proof read; `transfer` after approval | `withdraw`, recipient reads |
-| source (`<ex>-src`) | the same state and network reads, `fetchWithdrawals`, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, the Binance and Gate saved-address reads; `withdraw` and `transfer` after approval | recipient reads |
+| source (`<ex>-src`) | the same state and network reads, `fetchWithdrawals`, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, the Binance and Gate saved-address reads; WhiteBIT's typed reads (`fundkit_typed_read` with exactly `{account, read}`, `read` one of `mainBalance`, `withdrawableBalance`: fixed signed requests, see [withdrawable USDT](recipients.md#withdrawable-usdt)); `withdraw` and `transfer` after approval | recipient reads; a typed read with any other argument |
 | every role | | `get_deposit_address`, `call_write_method`, `call_implicit_write`, the trading tier, any tool or method not listed |
 
 The allowlists are in [`lib/policy.mjs`](../lib/policy.mjs). Arguments must name the profile's
@@ -213,8 +213,11 @@ used for its key rights only.
 - WhiteBIT has no key read, so its key rights come from the setup record (agent procedures) or the
   operator's local [evidence file](recipients.md#operator-evidence) (native tools), and its
   `withdraw` and `transfer` go to the native form like every other venue's. The native route gates
-  still apply: a WhiteBIT-source plan needs the evidence file's key, allowlist, limit and a fresh
-  withdrawable line that shows nothing held back, and is `conditional`; without them it holds, and
+  still apply: a WhiteBIT-source plan needs the evidence file's key line (its withdrawal right, a
+  one-time enrollment fact) and is `conditional`; its withdrawable USDT is read live by the session's
+  typed reads (`fundkit_typed_read`: two fixed signed WhiteBIT reads, forwarded only on a source
+  profile and its plan profile, signed inside the profile process on the account's own ccxt
+  instance; [withdrawable USDT](recipients.md#withdrawable-usdt)). Without the key line it holds, and
   the manual sheet in WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that
   file's `key` line too. Every record is bound to one API key by its non-secret fingerprint, which
   the session daemon computes from the credentials it holds (Gate: also to the user ID Gate's key
