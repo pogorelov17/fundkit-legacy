@@ -93,8 +93,16 @@ def binance_fixtures(free_spot: float = 812.44) -> dict:
 
 
 def set_binance_address(fixtures: dict, code: str, address: str, tag: str | None, **overrides) -> None:
+    """Binance's two address reads for `code`.
+
+    `space` is the raw `coin` both address endpoints carry. Binance documents it as the address
+    space, not the asset ("coin here means network address space, ETH for all EVM-like network"),
+    so a live USDT row can say TRX, ETH or TONMAIN. `row` replaces fields of the default raw row
+    and `row_tag` (when given) is its `tag`, `None` meaning the field is absent.
+    """
     venue_id = BINANCE_IDS[code]
-    info = {"coin": "USDT", "address": address, "tag": tag, "url": f"https://explorer/{address}"}
+    space = overrides.get("space", "USDT")
+    info = {"coin": space, "address": address, "tag": tag, "url": f"https://explorer/{address}"}
     fixtures[params_key("call_read_method", "fetchDepositAddress", {"network": code})] = {
         "currency": overrides.get("gated_currency", "USDT"),
         "network": overrides.get("gated_network", code),
@@ -102,10 +110,11 @@ def set_binance_address(fixtures: dict, code: str, address: str, tag: str | None
         "tag": tag or None,
         "info": info,
     }
-    row = {"coin": "USDT", "address": address, "isDefault": 1}
-    if tag is not None:
-        row["tag"] = tag
-    rows = [row, {"coin": "USDT", "address": BINANCE_BSC_OLD, "tag": "", "isDefault": 0}]
+    row = {"coin": space, "address": address, "isDefault": 1, **overrides.get("row", {})}
+    row_tag = overrides.get("row_tag", tag)
+    if row_tag is not None:
+        row["tag"] = row_tag
+    rows = [row, {"coin": space, "address": BINANCE_BSC_OLD, "tag": "", "isDefault": 0}]
     rows.extend(overrides.get("extra_rows", []))
     fixtures[
         params_key(
