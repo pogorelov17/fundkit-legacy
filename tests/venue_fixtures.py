@@ -1,0 +1,549 @@
+"""Offline fixtures for the eight native venues, for tests/fake_ccxt_mcp.mjs.
+
+Each builder returns the fake server's fixture map for one exchange ({"<tool>:<method>[:<params>]":
+data}), shaped after the venue's published API reference and the response comments in ccxt 4.5.85's
+parser (references/recipients.md, references/exchanges.md). Every value is synthetic: the deposit
+addresses are made up per venue, only the USDT token contracts are the real reference contracts. The
+params order is the order fundkit sends them in.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+
+from tests.native_support import (
+    BINANCE_BSC,
+    BYBIT_BSC,
+    USDT_BSC,
+    USDT_ETH,
+    USDT_TON,
+    USDT_TRX,
+    binance_fixtures,
+    bybit_fixtures,
+    fee_key,
+    params_key,
+    set_binance_address,
+)
+
+CODES = ("TRC20", "BEP20", "ERC20", "TON")
+VENUES = ("binance", "bybit", "okx", "bitget", "gate", "kucoin", "mexc", "whitebit")
+LABELS = {
+    "binance": "Binance",
+    "bybit": "Bybit",
+    "okx": "OKX",
+    "bitget": "Bitget",
+    "gate": "Gate",
+    "kucoin": "KuCoin",
+    "mexc": "MEXC",
+    "whitebit": "WhiteBIT",
+}
+CONTRACTS = {"TRC20": USDT_TRX, "BEP20": USDT_BSC, "ERC20": USDT_ETH, "TON": USDT_TON}
+IDS = {
+    "okx": {"TRC20": "USDT-TRC20", "BEP20": "USDT-BSC", "ERC20": "USDT-ERC20", "TON": "USDT-TON"},
+    "bitget": {"TRC20": "TRC20", "BEP20": "BEP20", "ERC20": "ERC20", "TON": "TON"},
+    "gate": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"},
+    "kucoin": {"TRC20": "trx", "BEP20": "bsc", "ERC20": "eth", "TON": "ton"},
+    "mexc": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TONCOIN"},
+    "bybit": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"},
+    "binance": {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"},
+}
+# MEXC's `network` strings, as its config rows and deposit address rows name the chains.
+MEXC_NETWORKS = {
+    "TRC20": "Tron(TRC20)",
+    "BEP20": "BNB Smart Chain(BEP20)",
+    "ERC20": "Ethereum(ERC20)",
+    "TON": "Toncoin(TON)",
+}
+TON_MEMOS = {"okx": "7654321", "gate": "1029384756", "kucoin": "000987", "mexc": "5566778899"}
+
+_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_URLSAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def _digits(seed: str, alphabet: str, count: int) -> str:
+    data = b""
+    counter = 0
+    while len(data) < count:
+        data += hashlib.sha256(f"{seed}/{counter}".encode()).digest()
+        counter += 1
+    return "".join(alphabet[byte % len(alphabet)] for byte in data[:count])
+
+
+def address(venue: str, code: str) -> str:
+    """A synthetic deposit address of the chain's format (one EVM address for BEP20 and ERC20)."""
+    if code in ("BEP20", "ERC20"):
+        return "0x" + hashlib.sha256(f"evm/{venue}".encode()).hexdigest()[:40]
+    if code == "TRC20":
+        return "T" + _digits(f"tron/{venue}", _BASE58, 33)
+    return "EQ" + _digits(f"ton/{venue}", _URLSAFE, 46)
+
+
+def memo(venue: str, code: str) -> str | None:
+    return TON_MEMOS.get(venue) if code == "TON" else None
+
+
+BALANCE = 812.44
+
+
+# --------------------------------------------------------------------------- Binance, Bybit
+def binance_all_chains() -> dict:
+    """Binance with an address on all four chains (BEP20 and ERC20 share one EVM address)."""
+    fixtures = binance_fixtures(free_spot=BALANCE)
+    set_binance_address(fixtures, "ERC20", BINANCE_BSC, "", space="ETH")
+    return fixtures
+
+
+def bybit_all_chains() -> dict:
+    """Bybit with all four USDT chains (the base fixture has BSC only)."""
+    fixtures = bybit_fixtures(free=BALANCE)
+    info = fixtures[fee_key()]["info"]
+    fees = {"TRC20": "1", "ERC20": "3", "TON": "0.3"}
+    for code in ("TRC20", "ERC20", "TON"):
+        chain_id = IDS["bybit"][code]
+        contract = CONTRACTS[code].lower() if code == "ERC20" else CONTRACTS[code]
+        info["chains"].append(
+            {
+                "chain": chain_id,
+                "chainType": chain_id,
+                "chainDeposit": "1",
+                "chainWithdraw": "1",
+                "withdrawMin": "10",
+                "contractAddress": contract,
+                "minAccuracy": "4",
+                "withdrawFee": fees[code],
+                "withdrawPercentageFee": "0",
+                "depositMin": "1",
+            }
+        )
+        entry = {
+            "chainType": chain_id,
+            "chain": chain_id,
+            "addressDeposit": BYBIT_BSC if code == "ERC20" else address("bybit", code),
+            "tagDeposit": memo("bybit", code) or "",
+            "contractAddress": contract[-6:],
+            "batchReleaseLimit": "-1",
+        }
+        fixtures[params_key("call_read_method", "fetchDepositAddressesByNetwork", {"network": code})] = {
+            code: {"address": entry["addressDeposit"], "tag": None, "network": code, "info": entry}
+        }
+        fixtures[
+            params_key(
+                "call_implicit_get",
+                "privateGetV5AssetDepositQueryAddress",
+                {"coin": "USDT", "chainType": chain_id},
+            )
+        ] = {"retCode": 0, "result": {"coin": "USDT", "chains": [entry]}}
+    return fixtures
+
+
+# --------------------------------------------------------------------------- OKX
+def okx_currency_row(code: str, **fields) -> dict:
+    fees = {"TRC20": "1.5", "BEP20": "0.02", "ERC20": "3", "TON": "0.5"}
+    return {
+        "ccy": "USDT",
+        "chain": IDS["okx"][code],
+        "name": "Tether",
+        "canDep": True,
+        "canWd": True,
+        "canInternal": True,
+        "minDep": "0.00000001",
+        "minWd": "1",
+        "maxWd": "10000000",
+        "wdTickSz": "6",
+        "fee": fees[code],
+        "minFee": fees[code],
+        "maxFee": fees[code],
+        "ctAddr": CONTRACTS[code].lower() if code in ("BEP20", "ERC20") else CONTRACTS[code],
+        "needTag": False,
+        "mainNet": False,
+        "wdQuota": "10000000",
+        "usedWdQuota": "0",
+        "depQuotaFixed": "",
+        "usedDepQuotaFixed": "",
+        "burningFeeRate": "",
+        **fields,
+    }
+
+
+def okx_address_row(code: str, **fields) -> dict:
+    row = {
+        "chain": IDS["okx"][code],
+        "ctAddr": CONTRACTS[code][-6:],
+        "ccy": "USDT",
+        "to": "6",
+        "addr": address("okx", code),
+        "selected": True,
+    }
+    if memo("okx", code):
+        row["addrEx"] = {"comment": memo("okx", code)}
+    row.update(fields)
+    return row
+
+
+def okx_fixtures(*, perm: str = "read_only,withdraw") -> dict:
+    rows = [okx_address_row(code) for code in CODES]
+    rows.append({**okx_address_row("BEP20"), "addr": "0x" + "8" * 40, "selected": False})
+    fixtures = {
+        params_key("call_implicit_get", "privateGetAccountConfig"): {
+            "code": "0",
+            "data": [{"uid": "UID-OKX-1", "perm": perm, "label": "fundkit", "ip": "203.0.113.7"}],
+        },
+        params_key("call_implicit_get", "privateGetAssetCurrencies", {"ccy": "USDT"}): {
+            "code": "0",
+            "data": [okx_currency_row(code) for code in CODES],
+        },
+        params_key("call_implicit_get", "privateGetAssetDepositAddress", {"ccy": "USDT"}): {
+            "code": "0",
+            "data": rows,
+        },
+        params_key("call_read_method", "fetchBalance", {"type": "funding"}): {"USDT": {"free": BALANCE}},
+    }
+    for code in CODES:
+        okx_gated(fixtures, code, okx_address_row(code))
+    return fixtures
+
+
+def okx_gated(fixtures: dict, code: str, row: dict, network: str | None = None) -> None:
+    """ccxt's parse of an OKX address row, as fetchDepositAddress with params.network returns it."""
+    tag = row.get("tag") or row.get("memo") or row.get("pmtId") or (row.get("addrEx") or {}).get("comment")
+    fixtures[params_key("call_read_method", "fetchDepositAddress", {"network": code})] = {
+        "currency": "USDT",
+        "network": network or code,
+        "address": row["addr"],
+        **({"tag": tag} if tag else {}),
+        "info": row,
+    }
+
+
+# --------------------------------------------------------------------------- Bitget
+def bitget_chain_row(code: str, **fields) -> dict:
+    fees = {"TRC20": "1.5", "BEP20": "0.15", "ERC20": "2", "TON": "0.3"}
+    return {
+        "chain": IDS["bitget"][code],
+        "needTag": "false",
+        "withdrawable": "true",
+        "rechargeable": "true",
+        "withdrawFee": fees[code],
+        "extraWithdrawFee": "0",
+        "depositConfirm": "1",
+        "withdrawConfirm": "1",
+        "minDepositAmount": "0.01",
+        "minWithdrawAmount": "10",
+        "browserUrl": "https://example.invalid/tx/",
+        "contractAddress": CONTRACTS[code].lower() if code in ("BEP20", "ERC20") else CONTRACTS[code],
+        "withdrawStep": "0",
+        "withdrawMinScale": "6",
+        "congestion": "normal",
+        **fields,
+    }
+
+
+def bitget_address(code: str, **fields) -> dict:
+    return {
+        "code": "00000",
+        "msg": "success",
+        "data": {
+            "address": address("bitget", code),
+            "chain": IDS["bitget"][code],
+            "coin": "USDT",
+            "tag": "",
+            "url": "https://example.invalid/address/",
+            **fields,
+        },
+    }
+
+
+BITGET_CLASSIC_PROBE = {
+    "__error": {"code": "EXCHANGE_ERROR", "message": 'bitget {"code":"40084","msg":"classic account"}'}
+}
+
+
+def bitget_fixtures() -> dict:
+    fixtures = {
+        params_key("call_implicit_get", "privateSpotGetV2SpotAccountInfo"): {
+            "code": "00000",
+            "data": {"userId": "UID-BITGET-1", "authorities": ["stor", "wtow"], "ips": "203.0.113.7"},
+        },
+        params_key("call_implicit_get", "privateUtaGetV3AccountSettings"): BITGET_CLASSIC_PROBE,
+        fee_key(): {"info": {"coin": "USDT", "coinId": "2", "chains": [bitget_chain_row(c) for c in CODES]}},
+        params_key("call_read_method", "fetchBalance", {}): {"USDT": {"free": BALANCE}},
+    }
+    for code in CODES:
+        key = params_key(
+            "call_implicit_get",
+            "privateSpotGetV2SpotWalletDepositAddress",
+            {"coin": "USDT", "chain": IDS["bitget"][code]},
+        )
+        fixtures[key] = bitget_address(code)
+    return fixtures
+
+
+# --------------------------------------------------------------------------- Gate
+def gate_chain_row(code: str, **fields) -> dict:
+    return {
+        "chain": IDS["gate"][code],
+        "name_cn": IDS["gate"][code],
+        "name_en": IDS["gate"][code],
+        "contract_address": CONTRACTS[code],
+        "is_disabled": 0,
+        "is_deposit_disabled": 0,
+        # The live public read of 2026-11-25 showed USDT TON with withdrawals disabled.
+        "is_withdraw_disabled": 1 if code == "TON" else 0,
+        "decimal": "6",
+        "is_tag": 1 if code == "TON" else 0,
+        "withdraw_amount_min": "10" if code == "TRC20" else "1",
+        **fields,
+    }
+
+
+def gate_address_row(code: str, **fields) -> dict:
+    return {
+        "chain": IDS["gate"][code],
+        "address": address("gate", code),
+        "payment_id": memo("gate", code) or "",
+        "payment_name": "memo" if memo("gate", code) else "",
+        "obtain_failed": 0,
+        **fields,
+    }
+
+
+def gate_withdraw_status(**fields) -> list:
+    fixed = {"TRX": "1", "BSC": "0.1", "ETH": "2", "TON": "0.4"}
+    return [
+        {
+            "currency": "USDT",
+            "name": "Tether",
+            "name_cn": "Tether",
+            "deposit": "0",
+            "withdraw_percent": "0%",
+            "withdraw_fix": "1",
+            "withdraw_day_limit": "500000",
+            "withdraw_amount_mini": "1",
+            "withdraw_day_limit_remain": "500000",
+            "withdraw_eachtime_limit": "500000",
+            "withdraw_fix_on_chains": fixed,
+            "withdraw_percent_on_chains": dict.fromkeys(fixed, "0%"),
+            **fields,
+        }
+    ]
+
+
+def gate_set_addresses(fixtures: dict, rows: list[dict], **top) -> None:
+    """Gate's address response (raw) and ccxt's per-network parse of it (gated)."""
+    first = rows[0]["address"] if rows else ""
+    fixtures[params_key("call_implicit_get", "privateWalletGetDepositAddress", {"currency": "USDT"})] = {
+        "currency": "USDT",
+        "address": first,
+        "multichain_addresses": rows,
+        "min_deposit_amount": "1",
+        **top,
+    }
+    for code in CODES:
+        match = [
+            row for row in rows if row["chain"] == IDS["gate"][code] and str(row["obtain_failed"]) == "0"
+        ]
+        key = params_key("call_read_method", "fetchDepositAddress", {"network": code})
+        if match:
+            fixtures[key] = {
+                "currency": "USDT",
+                "network": code,
+                "address": match[-1]["address"],
+                "tag": match[-1]["payment_id"],
+                "info": match[-1],
+            }
+        else:
+            fixtures[key] = {"__error": {"code": "BAD_REQUEST", "message": "gate no address"}}
+
+
+def gate_fixtures() -> dict:
+    fixtures = {
+        params_key("call_implicit_get", "privateAccountGetDetail"): {
+            "user_id": 1667201533,
+            "ip_whitelist": ["203.0.113.7"],
+            "currency_pairs": [],
+            "key": {"mode": 1},
+            "tier": 2,
+        },
+        params_key("call_implicit_get", "publicWalletGetCurrencyChains", {"currency": "USDT"}): [
+            gate_chain_row(code) for code in CODES
+        ],
+        params_key("call_implicit_get", "privateWalletGetWithdrawStatus", {"currency": "USDT"}): (
+            gate_withdraw_status()
+        ),
+        params_key("call_read_method", "fetchBalance", {}): {"USDT": {"free": BALANCE}},
+    }
+    gate_set_addresses(fixtures, [gate_address_row(code) for code in CODES])
+    return fixtures
+
+
+# --------------------------------------------------------------------------- KuCoin
+def kucoin_chain_row(code: str, **fields) -> dict:
+    fees = {"TRC20": "1.5", "BEP20": "0.2", "ERC20": "3.5", "TON": "0.4"}
+    return {
+        "chainName": {"TRC20": "TRC20", "BEP20": "BEP20", "ERC20": "ERC20", "TON": "TON"}[code],
+        "chainId": IDS["kucoin"][code],
+        "withdrawalMinSize": "10",
+        "depositMinSize": None,
+        "withdrawFeeRate": "0",
+        "withdrawalMinFee": fees[code],
+        "isWithdrawEnabled": True,
+        "isDepositEnabled": True,
+        "confirms": 1,
+        "preConfirms": 1,
+        "contractAddress": CONTRACTS[code].lower() if code in ("BEP20", "ERC20") else CONTRACTS[code],
+        "withdrawPrecision": 6,
+        "maxWithdraw": None,
+        "maxDeposit": None,
+        "needTag": code == "TON",
+        # A documented case that settles: a decimal rate (0) and no tier fee. The live public read of
+        # 2026-11-25 had both null; kucoin_live_fee_shape() gives that.
+        "depositFeeRate": "0",
+        "depositTierFee": None,
+        **fields,
+    }
+
+
+def kucoin_address(code: str, **fields) -> dict:
+    return {
+        "address": address("kucoin", code),
+        "memo": memo("kucoin", code) or "",
+        "chainId": IDS["kucoin"][code],
+        "to": "MAIN",
+        "expirationDate": 0,
+        "currency": "USDT",
+        "contractAddress": CONTRACTS[code].lower() if code in ("BEP20", "ERC20") else CONTRACTS[code],
+        "chainName": code,
+        **fields,
+    }
+
+
+def kucoin_address_key(code: str) -> str:
+    return params_key(
+        "call_implicit_get",
+        "privateGetDepositAddresses",
+        {"currency": "USDT", "chain": IDS["kucoin"][code], "version": "v3"},
+    )
+
+
+def kucoin_currency_key() -> str:
+    return params_key("call_implicit_get", "publicGetCurrenciesCurrency", {"currency": "USDT"})
+
+
+def kucoin_fixtures(*, permission: str = "General,Withdrawal", mode: str = "CLASSIC") -> dict:
+    fixtures = {
+        params_key("call_implicit_get", "privateGetUserApiKey"): {
+            "code": "200000",
+            "data": {
+                "uid": "UID-KUCOIN-1",
+                "permission": permission,
+                "isMaster": True,
+                "ipWhitelist": "203.0.113.7",
+                "remark": "fundkit",
+                "apiKey": "[redacted:apiKey]",
+            },
+        },
+        params_key("call_implicit_get", "utaPrivateGetAccountMode"): {
+            "code": "200000",
+            "data": {"selfAccountMode": mode, "unifiedSubAccount": [], "classicSubAccount": []},
+        },
+        kucoin_currency_key(): {
+            "code": "200000",
+            "data": {"currency": "USDT", "precision": 8, "chains": [kucoin_chain_row(c) for c in CODES]},
+        },
+        params_key("call_read_method", "fetchBalance", {"type": "main"}): {"USDT": {"free": BALANCE}},
+    }
+    for code in CODES:
+        fixtures[kucoin_address_key(code)] = {"code": "200000", "data": [kucoin_address(code)]}
+    return fixtures
+
+
+def kucoin_live_fee_shape(fixtures: dict) -> None:
+    """KuCoin's live public read of 2026-11-25: depositFeeRate and depositTierFee both null."""
+    for chain in fixtures[kucoin_currency_key()]["data"]["chains"]:
+        chain.update(depositFeeRate=None, depositTierFee=None)
+
+
+# --------------------------------------------------------------------------- MEXC
+def mexc_network_row(code: str, **fields) -> dict:
+    fees = {"TRC20": "1", "BEP20": "0.08", "ERC20": "2.5", "TON": "0.25"}
+    return {
+        "coin": "USDT",
+        "depositDesc": None,
+        "depositEnable": True,
+        "minConfirm": 1,
+        "name": "Tether",
+        "netWork": IDS["mexc"][code],
+        "network": MEXC_NETWORKS[code],
+        "withdrawEnable": True,
+        "withdrawFee": fees[code],
+        "withdrawIntegerMultiple": "0.000001",
+        "withdrawMax": "1000000",
+        "withdrawMin": "5",
+        "sameAddress": False,
+        "contract": CONTRACTS[code],
+        "withdrawTips": None,
+        "depositTips": None,
+        **fields,
+    }
+
+
+def mexc_address_key(code: str, network: str | None = None) -> str:
+    return params_key(
+        "call_implicit_get",
+        "spotPrivateGetCapitalDepositAddress",
+        {"coin": "USDT", "network": network or MEXC_NETWORKS[code]},
+    )
+
+
+def mexc_address(code: str, **fields) -> dict:
+    return {
+        "coin": "USDT",
+        "network": MEXC_NETWORKS[code],
+        "address": address("mexc", code),
+        "memo": memo("mexc", code),
+        **fields,
+    }
+
+
+def mexc_fixtures(*, can_withdraw: bool = True) -> dict:
+    fixtures = {
+        params_key("call_implicit_get", "spotPrivateGetAccount"): {
+            "makerCommission": None,
+            "canTrade": True,
+            "canWithdraw": can_withdraw,
+            "canDeposit": True,
+            "updateTime": None,
+            "accountType": "SPOT",
+            "balances": [{"asset": "USDT", "free": str(BALANCE), "locked": "0"}],
+            "permissions": ["SPOT"],
+        },
+        fee_key(): {
+            "info": {"coin": "USDT", "name": "Tether", "networkList": [mexc_network_row(c) for c in CODES]}
+        },
+        params_key("call_read_method", "fetchBalance", {}): {"USDT": {"free": BALANCE}},
+    }
+    for code in CODES:
+        fixtures[mexc_address_key(code)] = [mexc_address(code)]
+    return fixtures
+
+
+# --------------------------------------------------------------------------- all eight
+def all_venue_fixtures() -> dict:
+    return {
+        "binance": binance_all_chains(),
+        "bybit": bybit_all_chains(),
+        "okx": okx_fixtures(),
+        "bitget": bitget_fixtures(),
+        "gate": gate_fixtures(),
+        "kucoin": kucoin_fixtures(),
+        "mexc": mexc_fixtures(),
+        "whitebit": {},
+    }
+
+
+def mutated(fixtures: dict, venue: str, change) -> dict:
+    """A deep copy of all fixtures with `change(venue_fixtures)` applied to one venue."""
+    result = copy.deepcopy(fixtures)
+    change(result[venue])
+    return result

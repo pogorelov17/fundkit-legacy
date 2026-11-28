@@ -374,12 +374,22 @@ class AddressTests(NativeTestCase):
         self.assertEqual(set((self.home / ".local/state/fundkit/qr").iterdir()), qr_files_before)
 
     def test_unsupported_venue_is_reported_without_reads(self):
-        body, is_error, _ = self.t3().tool_full(
-            "fundkit_deposit_address", {"exchange": "okx", "network": "BSC"}
+        # All eight venues have a native adapter now; an exchange outside them, and WhiteBIT (whose
+        # recipient cannot be verified natively), are refused before credentials or a read.
+        host = self.t3()
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "hyperliquid", "network": "BSC"}
         )
         self.assertTrue(is_error)
-        self.assertEqual(body["error"], "VENUE_NOT_NATIVE")
+        self.assertEqual(body["error"], "UNKNOWN_EXCHANGE")
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "whitebit", "network": "BSC"}
+        )
+        self.assertTrue(is_error)
+        self.assertEqual(body["error"], "CONTRACT_NOT_PUBLISHED")
+        self.assertIsNone(body["address"])
         self.assertEqual(self.doppler.requests, [])
+        self.assertEqual(self.daemon_pids(), [])
 
 
 # =========================================================================== transfers
