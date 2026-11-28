@@ -35,6 +35,16 @@ USDT_TRX = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 USDT_ETH = "0xdAC17F958D2ee523a2206206994597C13D831ec7"
 USDT_TON = "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs"
 BINANCE_IDS = {"BEP20": "BSC", "TRC20": "TRX", "ERC20": "ETH", "TON": "TON"}
+# Synthetic explorer pages per Binance network id. ccxt 4.5.85 derives the unified network of a
+# deposit address from the origin of its `url` and each network's `contractAddressUrl`, and fundkit
+# checks that origin against the whole networkList. Only `https://bscscan.com/token/` appears in
+# Binance's own docs example; the others are synthetic.
+BINANCE_EXPLORERS = {
+    "BSC": ("https://bscscan.com/token/", "https://bscscan.com/address/"),
+    "TRX": ("https://tronscan.org/#/token20/", "https://tronscan.org/#/address/"),
+    "ETH": ("https://etherscan.io/token/", "https://etherscan.io/address/"),
+    "TON": ("https://tonviewer.com/", "https://tonviewer.com/"),
+}
 
 
 def params_key(tool: str, method: str, params: dict | None = None) -> str:
@@ -52,6 +62,7 @@ def binance_row(network: str, contract: str, **fields) -> dict:
     return {
         "network": network,
         "contractAddress": contract,
+        "contractAddressUrl": BINANCE_EXPLORERS[network][0],
         "depositEnable": True,
         "withdrawEnable": True,
         "withdrawMax": "9999999",
@@ -95,14 +106,20 @@ def binance_fixtures(free_spot: float = 812.44) -> dict:
 def set_binance_address(fixtures: dict, code: str, address: str, tag: str | None, **overrides) -> None:
     """Binance's two address reads for `code`.
 
-    `space` is the raw `coin` both address endpoints carry. Binance documents it as the address
-    space, not the asset ("coin here means network address space, ETH for all EVM-like network"),
-    so a live USDT row can say TRX, ETH or TONMAIN. `row` replaces fields of the default raw row
-    and `row_tag` (when given) is its `tag`, `None` meaning the field is absent.
+    `space` is the raw `coin` of both address reads (`None`: the list rows have no `coin`).
+    Binance documents it for the list response only ("coin here means network address space,
+    ETH for all EVM-like network"); a live USDT row said TRX, ETH or TONMAIN. `gated_space`
+    replaces it on the single-address response, whose `coin` has no documented meaning. `url`
+    is that response's explorer url (default: the chain's explorer page, with the origin of the
+    network's `contractAddressUrl`; `None`: no url field). `row` replaces fields of the default
+    raw row and `row_tag` (when given) is its `tag`, `None` meaning the field is absent.
     """
     venue_id = BINANCE_IDS[code]
     space = overrides.get("space", "USDT")
-    info = {"coin": space, "address": address, "tag": tag, "url": f"https://explorer/{address}"}
+    url = overrides.get("url", f"{BINANCE_EXPLORERS[venue_id][1]}{address}")
+    info = {"coin": overrides.get("gated_space", space), "address": address, "tag": tag}
+    if url is not None:
+        info["url"] = url
     fixtures[params_key("call_read_method", "fetchDepositAddress", {"network": code})] = {
         "currency": overrides.get("gated_currency", "USDT"),
         "network": overrides.get("gated_network", code),
@@ -114,7 +131,11 @@ def set_binance_address(fixtures: dict, code: str, address: str, tag: str | None
     row_tag = overrides.get("row_tag", tag)
     if row_tag is not None:
         row["tag"] = row_tag
-    rows = [row, {"coin": space, "address": BINANCE_BSC_OLD, "tag": "", "isDefault": 0}]
+    old_row = {"coin": space, "address": BINANCE_BSC_OLD, "tag": "", "isDefault": 0}
+    if space is None:  # the list rows carry no `coin` field
+        row.pop("coin", None)
+        old_row.pop("coin")
+    rows = [row, old_row]
     rows.extend(overrides.get("extra_rows", []))
     fixtures[
         params_key(

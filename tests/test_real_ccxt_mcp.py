@@ -42,6 +42,54 @@ RECORDER = ROOT / "tests" / "real_ccxt_recorder.mjs"
 UIDS = {"okx": "UID-REAL-OKX", "bybit": "UID-REAL-BYBIT"}
 # The real T3 thread: 10 USDT from Bybit (fee 0.15 on top) to Binance on BSC.
 TEN_TO_BINANCE = {"from": "bybit", "to": "binance", "amount": "10", "network": "BSC"}
+_EVM = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"
+_TRON = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
+_TON = "EQD" + "_" * 42 + "0vo"
+# Binance's documented raw address rows on four chains (synthetic explorer pages; only
+# `https://bscscan.com/token/` appears in Binance's docs example).
+# code: (Binance id, Bybit id, contract, contractAddressUrl, list `coin`, address, memo, explorer url)
+BINANCE_SPACE_CHAINS = {
+    "TRC20": (
+        "TRX",
+        "TRX",
+        "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "https://tronscan.org/#/token20/",
+        "TRX",
+        _TRON,
+        "",
+        f"https://tronscan.org/#/address/{_TRON}",
+    ),
+    "BEP20": (
+        "BSC",
+        "BSC",
+        "0x55d398326f99059ff775485246999027b3197955",
+        "https://bscscan.com/token/",
+        "ETH",
+        _EVM,
+        "",
+        f"https://bscscan.com/address/{_EVM}",
+    ),
+    "ERC20": (
+        "ETH",
+        "ETH",
+        "0xdac17f958d2ee523a2206206994597c13d831ec7",
+        "https://etherscan.io/token/",
+        "ETH",
+        _EVM,
+        "",
+        f"https://etherscan.io/address/{_EVM}",
+    ),
+    "TON": (
+        "TON",
+        "TON",
+        "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+        "https://tonviewer.com/",
+        "TONMAIN",
+        _TON,
+        "000123",
+        f"https://tonviewer.com/{_TON}",
+    ),
+}
 # The recorder's Bybit coin list (tests/real_ccxt_recorder.mjs), for tests that override one field.
 BYBIT_COIN_INFO = {
     "retCode": 0,
@@ -561,6 +609,8 @@ class RealPlanFormTests(RealCcxtMcpTests):
             "coin": "USDT",
             "name": "BNB Smart Chain (BEP20)",
             "contractAddress": "0x55d398326f99059ff775485246999027b3197955",
+            # The recorder's own BSC row has it too: the explorer origin is evidence for the chain.
+            "contractAddressUrl": "https://bscscan.com/token/",
             "depositEnable": True,
             "withdrawEnable": True,
             "withdrawFee": "0.29",
@@ -593,72 +643,25 @@ class RealPlanFormTests(RealCcxtMcpTests):
 
     # ------------------------------------------------------------ Binance's address space
 
-    def test_real_binance_address_space_rows_parse_and_plan_on_all_four_chains(self):
-        """Binance's documented raw rows (`coin` = address space) through the pinned ccxt parser.
+    def binance_space_answers(self, contract_urls: dict | None = None, reverse: bool = False):
+        """Recorder answers for Binance's documented raw rows and a Bybit source on four chains.
 
-        The raw rows say TRX, ETH, ETH and TONMAIN, as on the live prepare that held WRONG_COIN.
-        Each explorer `url` has the domain of that chain's `contractAddressUrl` (synthetic values),
-        which is how ccxt derives the unified network. A BSC request answered with an Ethereum URL
-        still holds WRONG_CHAIN: the shared EVM address does not decide the chain.
+        Returns (network_list, answer): `answer(code, url=None)` gives the overrides for one chain.
+        `contract_urls` replaces networks' `contractAddressUrl` by Binance id; `reverse` reverses
+        the networkList order (ccxt 4.5.85's url-to-network match is last-match-wins).
         """
-        evm = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"
-        tron = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
-        ton = "EQD" + "_" * 42 + "0vo"
-        chains = {
-            # code: (Binance id, Bybit id, contract, contractAddressUrl, space, address, memo, url)
-            "TRC20": (
-                "TRX",
-                "TRX",
-                "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
-                "https://tronscan.org/#/token20/",
-                "TRX",
-                tron,
-                "",
-                f"https://tronscan.org/#/address/{tron}",
-            ),
-            "BEP20": (
-                "BSC",
-                "BSC",
-                "0x55d398326f99059ff775485246999027b3197955",
-                "https://bscscan.com/token/",
-                "ETH",
-                evm,
-                "",
-                f"https://bscscan.com/address/{evm}",
-            ),
-            "ERC20": (
-                "ETH",
-                "ETH",
-                "0xdac17f958d2ee523a2206206994597c13d831ec7",
-                "https://etherscan.io/token/",
-                "ETH",
-                evm,
-                "",
-                f"https://etherscan.io/address/{evm}",
-            ),
-            "TON": (
-                "TON",
-                "TON",
-                "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
-                "https://tonviewer.com/",
-                "TONMAIN",
-                ton,
-                "000123",
-                f"https://tonviewer.com/{ton}",
-            ),
-        }
         network_list = []
         bybit = json.loads(json.dumps(BYBIT_COIN_INFO))
         template = bybit["result"]["rows"][0]["chains"][0]
         bybit_chains = []
-        for code, (binance_id, bybit_id, contract, contract_url, *_rest) in chains.items():
+        for code, (binance_id, bybit_id, contract, contract_url, *_rest) in BINANCE_SPACE_CHAINS.items():
             network_list.append(
                 {
                     "network": binance_id,
                     "coin": "USDT",
                     "name": code,
                     "contractAddress": contract,
-                    "contractAddressUrl": contract_url,
+                    "contractAddressUrl": (contract_urls or {}).get(binance_id, contract_url),
                     "depositEnable": True,
                     "withdrawEnable": True,
                     "withdrawFee": "1",
@@ -671,6 +674,8 @@ class RealPlanFormTests(RealCcxtMcpTests):
             bybit_chains.append(
                 {**template, "chain": bybit_id, "chainType": code, "contractAddress": contract}
             )
+        if reverse:
+            network_list.reverse()
         bybit["result"]["rows"][0]["chains"] = bybit_chains
         base = {
             "/sapi/v1/capital/config/getall": [
@@ -680,7 +685,7 @@ class RealPlanFormTests(RealCcxtMcpTests):
         }
 
         def answer(code: str, url: str | None = None) -> dict:
-            _, _, _, _, space, address, memo, chain_url = chains[code]
+            _, _, _, _, space, address, memo, chain_url = BINANCE_SPACE_CHAINS[code]
             return {
                 **base,
                 "/sapi/v1/capital/deposit/address": {
@@ -700,14 +705,34 @@ class RealPlanFormTests(RealCcxtMcpTests):
                 ],
             }
 
+        return network_list, answer
+
+    def binance_address_requests(self) -> list[tuple[str, str | None, str | None]]:
+        return [
+            (request["path"], request["coin"], request["network"])
+            for request in self.wire()
+            if request["id"] == "binance" and request["path"].startswith("/sapi/v1/capital/deposit/address")
+        ]
+
+    def test_real_binance_address_space_rows_parse_and_plan_on_all_four_chains(self):
+        """Binance's documented raw rows (`coin` = address space) through the pinned ccxt parser.
+
+        The raw rows say TRX, ETH, ETH and TONMAIN, as on the live prepare that held WRONG_COIN.
+        Each explorer `url` has the origin of that chain's `contractAddressUrl` (synthetic values),
+        which is how ccxt derives the unified network. A BSC request answered with an Ethereum URL
+        (distinct origins) still holds WRONG_CHAIN: the shared EVM address does not decide the chain.
+        Both address requests ask for USDT on the requested network.
+        """
+        _, answer = self.binance_space_answers()
         overrides = self.home / "recorder-overrides.json"
         overrides.write_text(json.dumps(answer("BEP20")))
         self.unlock_from_card()
         host = T3Host(self.host_env)
         self.hosts.append(host)
-        for code, (binance_id, _, _, _, _, address, memo, _) in chains.items():
+        for code, (binance_id, _, _, _, _, address, memo, _) in BINANCE_SPACE_CHAINS.items():
             with self.subTest(code=code):
                 overrides.write_text(json.dumps(answer(code)))
+                before = len(self.binance_address_requests())
                 body, is_error, _ = host.tool_full(
                     "fundkit_transfer_prepare", {**TEN_TO_BINANCE, "network": code}, timeout=180
                 )
@@ -720,8 +745,17 @@ class RealPlanFormTests(RealCcxtMcpTests):
                 )
                 self.assertFalse(is_error, shown)
                 self.assertEqual((shown["address"], shown["memo"]["value"]), (address, memo or None))
+                requests = self.binance_address_requests()[before:]
+                self.assertEqual(
+                    set(requests),
+                    {
+                        ("/sapi/v1/capital/deposit/address", "USDT", binance_id),
+                        ("/sapi/v1/capital/deposit/address/list", "USDT", binance_id),
+                    },
+                    requests,
+                )
         # Exact chain on BEP20: the same shared address with an Ethereum explorer URL is not BSC.
-        evm_url = chains["ERC20"][7]
+        evm_url = BINANCE_SPACE_CHAINS["ERC20"][7]
         overrides.write_text(json.dumps(answer("BEP20", url=evm_url)))
         body, _, _ = host.tool_full("fundkit_transfer_prepare", TEN_TO_BINANCE, timeout=180)
         self.assertEqual(
@@ -732,6 +766,49 @@ class RealPlanFormTests(RealCcxtMcpTests):
         coins = {request["coin"] for request in self.wire() if request["coin"]}
         self.assertEqual(coins, {"USDT"}, "every read asked the venues for USDT")
         self.assert_no_files_with_secrets()
+
+    def assert_shared_explorer_origin_holds(self, reverse: bool, expected: dict[str, str]) -> None:
+        """BSC and Ethereum share the explorer origin in Binance's networkList (synthetic).
+
+        ccxt 4.5.85 keeps the last network whose contractAddressUrl matches, so its unified
+        network depends on the list order: in one order it passes ccxt's own check, and only
+        fundkit's origin check against the whole networkList holds. Both orders must hold.
+        """
+        bsc_url = BINANCE_SPACE_CHAINS["BEP20"][3]
+        shared = {"BSC": bsc_url, "ETH": bsc_url}
+        network_list, answer = self.binance_space_answers(contract_urls=shared, reverse=reverse)
+        order = [row["network"] for row in network_list if row["network"] in shared]
+        self.assertEqual(order, ["ETH", "BSC"] if reverse else ["BSC", "ETH"])
+        bsc_address_url = BINANCE_SPACE_CHAINS["BEP20"][7]
+        overrides = self.home / "recorder-overrides.json"
+        overrides.write_text(json.dumps(answer("BEP20", url=bsc_address_url)))
+        self.unlock_from_card()
+        host = T3Host(self.host_env)
+        self.hosts.append(host)
+        for code, code_expected in expected.items():
+            with self.subTest(code=code, order=order):
+                overrides.write_text(json.dumps(answer(code, url=bsc_address_url)))
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare", {**TEN_TO_BINANCE, "network": code}, timeout=180
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "hold", body)
+                self.assertEqual([r["code"] for r in body["reasons"]], [code_expected], body)
+                shown, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": "binance", "network": code}, timeout=120
+                )
+                self.assertTrue(is_error, shown)
+                self.assertEqual((shown["error"], shown["address"]), (code_expected, None), shown)
+        self.assertEqual((host.cards, self.posts()), ([], []))
+        self.assert_no_files_with_secrets()
+
+    def test_real_binance_shared_explorer_origin_holds_with_bsc_listed_first(self):
+        # ccxt picks ETH (last): BEP20 fails ccxt's unified network, ERC20 only fundkit's origin check.
+        self.assert_shared_explorer_origin_holds(False, {"BEP20": "WRONG_CHAIN", "ERC20": "AMBIGUOUS_ROWS"})
+
+    def test_real_binance_shared_explorer_origin_holds_with_eth_listed_first(self):
+        # ccxt picks BSC (last): ERC20 fails ccxt's unified network, BEP20 only fundkit's origin check.
+        self.assert_shared_explorer_origin_holds(True, {"BEP20": "AMBIGUOUS_ROWS", "ERC20": "WRONG_CHAIN"})
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@
 // The test writes the two module paths to $HOME/real-ccxt-paths.json, because a profile process
 // inherits no other variable. $HOME/recorder-overrides.json, when present, replaces answers by path
 // for the requests after it is written (a venue changing between two reads). Each wire line also
-// records the request's `coin` query parameter, so a test can show which coin a venue was asked for.
+// records the request's `coin` and `network` query parameters, so a test can show which coin and
+// network a venue was asked for.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -119,11 +120,13 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(url, metho
   const parsed = new URL(url);
   const requestPath = parsed.pathname;
   const coin = parsed.searchParams.get('coin');
+  const network = parsed.searchParams.get('network');
   const line = {
     id: this.id,
     method,
     path: requestPath,
     coin,
+    network,
     signed: Boolean(key),
     keyHash: key ? sha256(key) : null,
   };
