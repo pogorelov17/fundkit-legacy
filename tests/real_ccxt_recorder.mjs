@@ -1,5 +1,6 @@
 // Test-only launcher for the pinned ccxt-mcp (tests/test_real_ccxt_mcp.py). It replaces ccxt's
-// transport with a recorder before the real server starts: every request line and a sha256 of the
+// transport with a recorder before the real server starts (in fundkit's profile host, as a session
+// profile runs it): every request line and a sha256 of the
 // API-key header go to $HOME/wire.jsonl, GETs are answered locally (key checks with metadata that
 // also names a synthetic UID, which fundkit ignores), anything else throws, and nothing is sent.
 // The test writes the two module paths to $HOME/real-ccxt-paths.json, because a profile process
@@ -193,4 +194,11 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
   return this.id === 'binance' ? [] : EMPTY_ANSWER;
 };
 
-await import(pathToFileURL(serverEntry).href);
+// The real server starts the way a session profile starts it: in fundkit's profile host
+// (lib/session/ccxt-host.mjs: the pinned ccxt-mcp plus the typed reads), on the patched ccxt.
+const { startHost } = await import(
+  pathToFileURL(
+    path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'lib', 'session', 'ccxt-host.mjs'),
+  ).href
+);
+await startHost(serverEntry);

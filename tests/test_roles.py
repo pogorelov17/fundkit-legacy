@@ -345,8 +345,8 @@ class VenueScopeTests(SessionTestCase):
 
     def test_whitebit_money_moves_reach_the_native_form_without_a_key_identity(self):
         # WhiteBIT has no key read. That does not block withdraw or transfer at the session; the
-        # native route gates (operator evidence for its key right, allowlist, limit and withdrawable
-        # amount, references/recipients.md#operator-evidence) and the human's form still decide.
+        # native route gates (operator evidence for its key right, the live withdrawable USDT,
+        # references/recipients.md#operator-evidence) and the human's form still decide.
         self.session("--writes", "--max-transfer", "300")
         host = self.host()
         connected, _ = host.tool("fundkit_connect", {"exchange": "whitebit", "role": "source"})
@@ -384,6 +384,56 @@ class VenueScopeTests(SessionTestCase):
         )
         self.assertEqual(body["error"], "ROLE_DENIED")
         self.assertEqual([event["name"] for event in self.events("dispatch")], ["withdraw", "transfer"])
+
+    def test_typed_reads_are_exact_fixed_reads_on_a_source_profile_only(self):
+        """fundkit_typed_read: exactly {account, read}, a listed WhiteBIT read, on a source profile."""
+        self.session("--writes", "--max-transfer", "300")
+        host = self.host()
+        for exchange, role in (
+            ("whitebit", "source"),
+            ("whitebit", "deposit-only"),
+            ("whitebit", "settlement"),
+        ):
+            host.tool("fundkit_connect", {"exchange": exchange, "role": role})
+        host.tool("fundkit_connect", {"exchange": "bybit", "role": "source"})
+        host.tool("fundkit_read", key_check("bybit", "bybit-src"))
+
+        def typed(alias, arguments, channel="fundkit_read"):
+            return host.tool(channel, {"alias": alias, "tool": "fundkit_typed_read", "arguments": arguments})
+
+        src = "whitebit-src"
+        refused = [
+            (src, {"account": src, "read": "withdraw"}, "NOT_FORWARDED"),
+            (
+                src,
+                {"account": src, "read": "withdrawableBalance", "params": {"ticker": "USDT"}},
+                "NOT_FORWARDED",
+            ),
+            (
+                src,
+                {"account": src, "read": "withdrawableBalance", "path": "main-account/withdraw"},
+                "NOT_FORWARDED",
+            ),
+            (src, {"read": "withdrawableBalance"}, "NOT_FORWARDED"),
+            (src, {"account": "whitebit-dst", "read": "withdrawableBalance"}, "WRONG_ACCOUNT"),
+            ("whitebit-dst", {"account": "whitebit-dst", "read": "withdrawableBalance"}, "ROLE_DENIED"),
+            ("whitebit-settle", {"account": "whitebit-settle", "read": "mainBalance"}, "ROLE_DENIED"),
+            ("bybit-src", {"account": "bybit-src", "read": "withdrawableBalance"}, "NOT_FORWARDED"),
+        ]
+        for alias, arguments, code in refused:
+            with self.subTest(alias=alias, arguments=arguments):
+                body, is_error = typed(alias, arguments)
+                self.assertTrue(is_error, body)
+                self.assertEqual(body["error"], code, body)
+        body, _ = typed(src, {"account": src, "read": "mainBalance"}, channel="fundkit_write")
+        self.assertEqual(body["error"], "NOT_FORWARDED")
+        self.assertEqual(self.calls("fundkit_typed_read"), [])
+        for read in ("withdrawableBalance", "mainBalance"):
+            typed(src, {"account": src, "read": read})
+        self.assertEqual(
+            [call["args"] for call in self.calls("fundkit_typed_read")],
+            [{"account": src, "read": "withdrawableBalance"}, {"account": src, "read": "mainBalance"}],
+        )
 
 
 class KeyCheckTests(SessionTestCase):

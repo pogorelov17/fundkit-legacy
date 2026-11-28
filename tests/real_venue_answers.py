@@ -15,6 +15,7 @@ from tests.venue_fixtures import (
     CONTRACTS,
     IDS,
     MEXC_NETWORKS,
+    WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     address,
     gate_address_row,
     gate_chain_row,
@@ -27,6 +28,7 @@ from tests.venue_fixtures import (
     whitebit_address,
     whitebit_asset,
     whitebit_fee_row,
+    whitebit_main,
 )
 from tests.venue_fixtures import bitget_chain_row as _bitget_chain_row
 
@@ -232,14 +234,17 @@ def mexc(code: str = "BEP20") -> dict:
 
 
 def whitebit(code: str = "BEP20") -> dict:
-    """Public reads as GETs; the signed reads are POSTs (main-account/address, main-account/balance)."""
+    """Public reads as GETs; the signed reads are POSTs (main-account/address, main-account/balance,
+    main-account/withdrawable-balance). The withdrawable answer is WhiteBIT's documented example
+    (deposits held back), on a main balance of 300 USDT: fundkit proves 206.550640348154 USDT."""
     answer = whitebit_address(code)
     return {
         "/api/v4/public/markets": [],
         "/api/v4/public/assets": {"USDT": whitebit_asset()},
         "/api/v4/public/fee": {f"USDT ({c})": whitebit_fee_row(c) for c in CODES},
         "POST /api/v4/main-account/address": answer["info"],
-        "POST /api/v4/main-account/balance": {"USDT": {"main_balance": FREE}},
+        "POST /api/v4/main-account/balance": whitebit_main("300"),
+        "POST /api/v4/main-account/withdrawable-balance": dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE),
     }
 
 

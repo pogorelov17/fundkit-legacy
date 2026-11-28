@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 from tests.native_support import params_key
@@ -34,6 +33,7 @@ from tests.venue_fixtures import (
     WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
+    WHITEBIT_WITHDRAWABLE,
     address,
     all_evidence,
     all_venue_fixtures,
@@ -54,14 +54,16 @@ from tests.venue_fixtures import (
     okx_gated,
     whitebit_address_key,
     whitebit_evidence,
+    whitebit_main,
     write_evidence,
 )
 
 AMOUNT = "25"
 OKX_CURRENCIES = params_key("call_implicit_get", "privateGetAssetCurrencies", {"ccy": "USDT"})
 # Routes that rely on operator evidence (lib/venues/evidence.mjs) are `conditional`, never `native`:
-# WhiteBIT on either side (entity, contract pin; as source also key, allowlist, limit, withdrawable),
-# Gate as source (its key right).
+# WhiteBIT on either side (entity, contract pin; as source also its key right), Gate as source (its
+# key right). Each of these is a one-time enrollment fact; no route relies on a per-transfer value
+# typed by the operator (operatorInputs.perTransfer is empty everywhere).
 CONDITIONAL_ADDRESS = {"whitebit"}
 
 
@@ -150,7 +152,15 @@ class VenueTestCase(NativeTestCase):
         self.assertEqual(self.host_t3.cards, [])
         names = {call["name"] for call in self.calls()}
         self.assertTrue(
-            names <= {"call_implicit_get", "call_read_method", "get_safety_status", "list_accounts"}, names
+            names
+            <= {
+                "call_implicit_get",
+                "call_read_method",
+                "get_safety_status",
+                "list_accounts",
+                "fundkit_typed_read",
+            },
+            names,
         )
 
 
@@ -167,12 +177,15 @@ class VenueMatrixTests(VenueTestCase):
                 )
                 if not is_error:
                     matrix[f"{venue}/{code}"]["verification"] = body["verification"]
+                    matrix[f"{venue}/{code}"]["operatorInputs"] = body["operatorInputs"]
                 with self.subTest(venue=venue, network=code):
                     self.assertFalse(is_error, body)
                     self.assertEqual(body["status"], "verified")
                     expected = "conditional" if venue in CONDITIONAL_ADDRESS else "native"
                     self.assertEqual(body["verification"], expected)
                     self.assertEqual(bool(body["conditions"]), venue in CONDITIONAL_ADDRESS)
+                    self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+                    self.assertEqual(bool(body["operatorInputs"]["enrollment"]), venue in CONDITIONAL_ADDRESS)
                     self.assertEqual(body["network"]["code"], code)
                     self.assertTrue(body["qr"]["verified"])
                     if venue not in ("binance", "bybit"):
@@ -204,6 +217,8 @@ class VenueMatrixTests(VenueTestCase):
                         "credit": body["plan"]["credit"],
                         "destinationMinimum": body["plan"]["destinationMinimum"],
                         "otherNetworks": [(item["network"], item["code"]) for item in body["otherNetworks"]],
+                        "operatorInputs": body["operatorInputs"],
+                        **({"withdrawable": body["plan"]["withdrawable"]} if source == "whitebit" else {}),
                     }
                 else:
                     matrix[key] = {
@@ -218,6 +233,11 @@ class VenueMatrixTests(VenueTestCase):
                     self.assertEqual(body["readiness"], expected_readiness(source, destination))
                     self.assertEqual(body["plan"]["readiness"], body["readiness"])
                     self.assertEqual(bool(body["conditions"]), body["readiness"] == "conditional")
+                    # No pair rests on a per-transfer value typed by the operator.
+                    self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+                    self.assertEqual(
+                        bool(body["operatorInputs"]["enrollment"]), body["readiness"] == "conditional"
+                    )
                     plan = body["plan"]
                     self.assertEqual(plan["amount"], f"{AMOUNT} USDT")
                     self.assertTrue(
@@ -1078,19 +1098,29 @@ class WhiteBitRouteTests(VenueTestCase):
         self.assertEqual(plan["debit"], "25")
         self.assertEqual(plan["credit"], "24.95")
         self.assertEqual(plan["available"], "500 USDT in main")
-        facts = {item["fact"] for item in body["conditions"]}
+        # Nothing held back: the account limit cannot bind below the main balance (812.44).
         self.assertEqual(
-            facts,
-            {
-                "entity",
-                "contract BEP20 withdraw",
-                "withdrawable",
-                "key withdrawal right",
-                "allowlist",
-                "withdrawal limit",
-            },
+            plan["withdrawable"],
+            "500 USDT proven withdrawable now (free 500, account bound 812.44; read automatically, read "
+            "again before sending)",
+        )
+        facts = {item["fact"] for item in body["conditions"]}
+        # One-time enrollment facts only; the amount is read live.
+        self.assertEqual(facts, {"entity", "contract BEP20 withdraw", "key withdrawal right"})
+        self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+        self.assertEqual(
+            sorted(body["operatorInputs"]["enrollment"]),
+            ["WhiteBIT contract BEP20 withdraw", "WhiteBIT entity", "WhiteBIT key withdrawal right"],
         )
         stored = json.loads((self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text())
+        self.assertEqual(stored["sourceFacts"]["withdrawable"]["mainBalance"], "812.44")
+        self.assertEqual(stored["sourceFacts"]["withdrawable"]["pendingDeposit"], "0")
+        # The amount came from the two typed reads (main balance before and after), not ccxt's balance.
+        reads = [call["args"] for call in self.calls() if call["name"] == "fundkit_typed_read"]
+        self.assertEqual(
+            [item["read"] for item in reads], ["mainBalance", "withdrawableBalance", "mainBalance"]
+        )
+        self.assertEqual(self.whitebit_calls("fetchBalance"), [])
         unique = "fundkit" + body["planId"].replace("-", "")
         self.assertEqual(stored["args"]["params"], {"uniqueId": unique})
         self.assertEqual(
@@ -1133,52 +1163,78 @@ class WhiteBitRouteTests(VenueTestCase):
                 "SOURCE_KEY_RIGHT_UNKNOWN",
                 evidence(lambda d: d["key"].update(checkedAt="2026-01-01T00:00:00Z")),
             ),
-            "no withdrawable line": ("WITHDRAWABLE_NOT_VISIBLE", evidence(lambda d: d.pop("withdrawable"))),
-            "stale withdrawable": (
-                "OPERATOR_EVIDENCE_STALE",
-                evidence(
-                    lambda d: d["withdrawable"].update(
-                        readAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+            # The withdrawable USDT, read live (typed reads), never typed by the operator.
+            "assets.USDT too small": (
+                "INSUFFICIENT_BALANCE",
+                venue(lambda f: f[WHITEBIT_WITHDRAWABLE]["assets"].update(USDT="10")),
+            ),
+            "USDT absent from assets (fully held or none)": (
+                "INSUFFICIENT_BALANCE",
+                venue(lambda f: f[WHITEBIT_WITHDRAWABLE]["assets"].pop("USDT")),
+            ),
+            "USDT fully held back (assets.USDT 0)": (
+                "INSUFFICIENT_BALANCE",
+                venue(lambda f: f[WHITEBIT_WITHDRAWABLE]["assets"].update(USDT="0")),
+            ),
+            "pending deposit leaves too little on main": (
+                "INSUFFICIENT_BALANCE",
+                venue(lambda f: f.update({WHITEBIT_MAIN: whitebit_main("812.44", "800")})),
+            ),
+            "main balance changes between the reads": (
+                "READS_DISAGREE",
+                venue(
+                    lambda f: f.update(
+                        {WHITEBIT_MAIN: {"__sequence": [whitebit_main("812.44"), whitebit_main("700")]}}
                     )
                 ),
             ),
-            "withdrawable line in the round-4 shape": (
-                "OPERATOR_EVIDENCE_INVALID",
-                evidence(
-                    lambda d: d.update(
-                        withdrawable={
-                            "USDT": "500",
-                            "pendingDeposit": "0",
-                            "availableBalanceStable": {"value": "5000", "unit": "USDT"},
-                            "source": "POST /api/v4/main-account/withdrawable-balance",
-                            "readAt": d["withdrawable"]["readAt"],
-                        }
+            "withdrawable read refused (403)": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(
+                    lambda f: f.update(
+                        {WHITEBIT_WITHDRAWABLE: {"__error": {"code": "PERMISSION_DENIED", "message": "403"}}}
                     )
                 ),
             ),
-            "WhiteBIT's documented example (deposits held back)": (
-                "WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED",
-                evidence(lambda d: d["withdrawable"].update(response=dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE))),
-            ),
-            "available below total with nothing locked": (
-                "WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED",
-                evidence(lambda d: d["withdrawable"]["response"].update(availableBalanceStable="4999")),
+            "main balance read refused": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(
+                    lambda f: f.update(
+                        {WHITEBIT_MAIN: {"__error": {"code": "NETWORK_ERROR", "message": "down"}}}
+                    )
+                ),
             ),
             "availableBalanceStable given a unit": (
-                "OPERATOR_EVIDENCE_INVALID",
-                evidence(
-                    lambda d: d["withdrawable"]["response"].update(
+                "WITHDRAWABLE_UNREADABLE",
+                venue(
+                    lambda f: f[WHITEBIT_WITHDRAWABLE].update(
                         availableBalanceStable={"value": "5000", "unit": "USDT"}
                     )
                 ),
             ),
-            "USDT not in assets": (
-                "INSUFFICIENT_BALANCE",
-                evidence(lambda d: d["withdrawable"]["response"]["assets"].pop("USDT")),
+            "availableBalanceStable above totalBalanceStable": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(lambda f: f[WHITEBIT_WITHDRAWABLE].update(availableBalanceStable="5001")),
             ),
-            "withdrawable too small": (
-                "INSUFFICIENT_BALANCE",
-                evidence(lambda d: d["withdrawable"]["response"]["assets"].update(USDT="10")),
+            "main balance without pending_deposit_amount": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(lambda f: f[WHITEBIT_MAIN]["USDT"].pop("pending_deposit_amount")),
+            ),
+            "pending above main": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(lambda f: f[WHITEBIT_MAIN]["USDT"].update(pending_deposit_amount="900")),
+            ),
+            "no USDT on the main-balance answer": (
+                "WITHDRAWABLE_UNREADABLE",
+                venue(lambda f: f[WHITEBIT_MAIN].pop("USDT")),
+            ),
+            "account limit binds below the amount (deposits held back)": (
+                "WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN",
+                venue(
+                    lambda f: f[WHITEBIT_WITHDRAWABLE].update(
+                        totalBalanceStable="5000", lockedBalanceStable="4990", availableBalanceStable="10"
+                    )
+                ),
             ),
             "EEA account": ("ENTITY_RESTRICTED", evidence(lambda d: d["entity"].update(jurisdiction="DE"))),
             "no withdraw pin": (
@@ -1186,20 +1242,6 @@ class WhiteBitRouteTests(VenueTestCase):
                 evidence(
                     lambda d: d.update(contracts=[p for p in d["contracts"] if p["direction"] == "deposit"])
                 ),
-            ),
-            "allowlist unknown": ("ALLOWLIST_UNKNOWN", evidence(lambda d: d["key"].pop("addressAllowlist"))),
-            "allowlist without the recipient": (
-                "RECIPIENT_NOT_ALLOWLISTED",
-                evidence(lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": []})),
-            ),
-            "limit unknown": ("WITHDRAW_LIMIT_UNKNOWN", evidence(lambda d: d["key"].pop("withdrawLimit"))),
-            "limit below the amount": (
-                "ABOVE_WITHDRAW_LIMIT",
-                evidence(lambda d: d["key"].update(withdrawLimit={"remaining": "20", "unit": "USDT"})),
-            ),
-            "limit in another unit": (
-                "WITHDRAW_LIMIT_UNIT",
-                evidence(lambda d: d["key"].update(withdrawLimit={"remaining": "2000", "unit": "USD"})),
             ),
             "API withdrawals off": (
                 "WITHDRAW_DISABLED",
@@ -1225,14 +1267,6 @@ class WhiteBitRouteTests(VenueTestCase):
                 "ABOVE_WITHDRAW_MAX",
                 venue(lambda f: f[WHITEBIT_FEES]["USDT (BEP20)"]["withdraw"].update(max_amount="20")),
             ),
-            "main balance unreadable": (
-                "SOURCE_BALANCE_UNREADABLE",
-                venue(
-                    lambda f: f.update(
-                        {WHITEBIT_MAIN: {"__error": {"code": "NETWORK_ERROR", "message": "down"}}}
-                    )
-                ),
-            ),
         }
         for name, (code, (kind, change)) in cases.items():
             with self.subTest(case=name):
@@ -1246,14 +1280,107 @@ class WhiteBitRouteTests(VenueTestCase):
         self.reset()
         self.assert_nothing_sent()
 
-    def test_allowlisted_recipient_settles(self):
-        entry = {"network": "BEP20", "address": address("okx", "BEP20"), "memo": None}
+    def test_documented_partially_locked_example_has_a_provable_eligible_amount(self):
+        """WhiteBIT's own example (247.869 of 795.738 held back, assets.USDT 300), main balance 300 USDT.
+
+        Without any rate: one USDT is worth at most totalBalanceStable / main_balance, so the account
+        limit (availableBalanceStable) holds for every amount up to
+        (547.869 - 0.001) * 300 / (795.738 + 0.001) USDT; above it nothing is planned.
+        """
+        bound = (547_868 * 300 * 10**12) // 795_739  # in 1e-12 USDT, rounded down
+        bound_text = f"{bound // 10**12}.{bound % 10**12:012d}".rstrip("0")
+        self.assertEqual(bound_text, "206.550640348154")
+        self.set_venue(
+            "whitebit",
+            lambda f: f.update(
+                {
+                    WHITEBIT_WITHDRAWABLE: dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE),
+                    WHITEBIT_MAIN: whitebit_main("300"),
+                }
+            ),
+        )
+        cases = {
+            "25": ("ready", None),
+            "206.55": ("ready", None),
+            "206.56": ("hold", "WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN"),
+            "300": ("hold", "WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN"),
+            "300.5": ("hold", "INSUFFICIENT_BALANCE"),
+        }
+        for amount, (status, code) in cases.items():
+            with self.subTest(amount=amount):
+                body = self.prepare("whitebit", "okx", network="BEP20", amount=amount)
+                self.assertEqual(body.get("status"), status, body)
+                if status == "ready":
+                    facts = json.loads(
+                        (self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text()
+                    )["sourceFacts"]["withdrawable"]
+                    self.assertEqual(facts["accountCapUsdt"], bound_text)
+                    self.assertEqual(facts["freeUsdt"], "300")
+                    self.assertEqual(facts["withdrawableUsdt"], bound_text)
+                    self.assertEqual(facts["lockedBalanceStable"], "247.869")
+                    self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+                else:
+                    self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
+                    if code == "WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN":
+                        self.assertIn(f"at most {bound_text} USDT", body["reasons"][0]["detail"])
+        self.assert_nothing_sent()
+
+    def test_pending_deposit_on_main_and_partial_lock_together(self):
+        """main 300 with 100 still pending: 200 free on main; the account bound is computed on main 300."""
+        self.set_venue(
+            "whitebit",
+            lambda f: f.update(
+                {
+                    WHITEBIT_WITHDRAWABLE: {
+                        "totalBalanceStable": "300",
+                        "lockedBalanceStable": "100",
+                        "availableBalanceStable": "200",
+                        "assets": {"USDT": "200"},
+                    },
+                    WHITEBIT_MAIN: whitebit_main("300", "100"),
+                }
+            ),
+        )
+        # (200 - 1) * 300 / (300 + 1) = 198.338870431893... USDT
+        ready = self.prepare("whitebit", "okx", network="BEP20", amount="198")
+        self.assertEqual(ready.get("status"), "ready", ready)
+        above = self.prepare("whitebit", "okx", network="BEP20", amount="199")
+        self.assertEqual([r["code"] for r in above["reasons"]], ["WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN"], above)
+        short = self.prepare("whitebit", "okx", network="BEP20", amount="201")
+        self.assertEqual([r["code"] for r in short["reasons"]], ["INSUFFICIENT_BALANCE"], short)
+        self.assert_nothing_sent()
+
+    def test_old_operator_lines_are_not_read(self):
+        """An operator copy of the withdrawable answer, an allowlist or a limit changes nothing."""
         self.set_evidence(
-            "whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": [entry]})
+            "whitebit",
+            lambda d: d["key"].update(
+                addressAllowlist={"enabled": True, "entries": []},
+                withdrawLimit={"remaining": "1", "unit": "USDT"},
+            ),
+        )
+        self.set_evidence(
+            "whitebit",
+            lambda d: d.update(
+                withdrawable={
+                    "response": {
+                        "totalBalanceStable": "0",
+                        "lockedBalanceStable": "0",
+                        "availableBalanceStable": "0",
+                        "assets": {},
+                    },
+                    "source": "operator copy",
+                    "readAt": "2026-01-01T00:00:00Z",
+                }
+            ),
         )
         body = self.prepare("whitebit", "okx", network="BEP20")
         self.assertEqual(body["status"], "ready", body)
-        self.assertIn("allowlist entry", {item["fact"] for item in body["conditions"]})
+        self.assertEqual(body["plan"]["available"], "500 USDT in main")
+        self.assertEqual(
+            {item["fact"] for item in body["conditions"]},
+            {"entity", "contract BEP20 withdraw", "key withdrawal right"},
+        )
 
     def test_destination_holds(self):
         def required(**fields):
@@ -1388,7 +1515,7 @@ class SourceKeyRightTests(VenueTestCase):
 
 
 class ConditionalDispatchTests(VenueTestCase):
-    """One approval sends a conditional plan once; changed or stale evidence sends nothing."""
+    """One approval sends a conditional plan once; changed evidence or a changed amount sends nothing."""
 
     def test_whitebit_and_gate_sources_send_once(self):
         routes = [("whitebit", "binance", "BEP20"), ("gate", "whitebit", "ERC20"), ("okx", "whitebit", "TON")]
@@ -1402,10 +1529,15 @@ class ConditionalDispatchTests(VenueTestCase):
                     timeout=120,
                 )
                 self.assertEqual(body["status"], "ready", body)
+                reads_before = len(self.calls("fundkit_typed_read"))
                 result, _, _ = host.tool_full(
                     "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=120
                 )
                 self.assertEqual(result["status"], "sent", result)
+                if source == "whitebit":
+                    # Read again through the plan profile: before the card and after the approval.
+                    again = [c["args"]["read"] for c in self.calls("fundkit_typed_read")[reads_before:]]
+                    self.assertEqual(again, ["mainBalance", "withdrawableBalance", "mainBalance"] * 2)
                 stored = json.loads(
                     (self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text()
                 )
@@ -1421,11 +1553,32 @@ class ConditionalDispatchTests(VenueTestCase):
 
     def test_changed_or_stale_evidence_sends_nothing(self):
         cases = {
-            "withdrawable changed": (
+            # The withdrawable USDT is read again through the plan profile before the card.
+            "withdrawable fell below the debit": (
                 "whitebit",
-                "OPERATOR_EVIDENCE_CHANGED",
-                lambda: self.set_evidence(
-                    "whitebit", lambda d: d["withdrawable"]["response"]["assets"].update(USDT="499")
+                "SOURCE_RECHECK_FAILED",
+                lambda: self.set_venue(
+                    "whitebit", lambda f: f[WHITEBIT_WITHDRAWABLE]["assets"].update(USDT="24")
+                ),
+            ),
+            "deposits now held back below the debit": (
+                "whitebit",
+                "SOURCE_RECHECK_FAILED",
+                lambda: self.set_venue(
+                    "whitebit",
+                    lambda f: f[WHITEBIT_WITHDRAWABLE].update(
+                        lockedBalanceStable="4990", availableBalanceStable="10"
+                    ),
+                ),
+            ),
+            "withdrawable read failing": (
+                "whitebit",
+                "SOURCE_RECHECK_FAILED",
+                lambda: self.set_venue(
+                    "whitebit",
+                    lambda f: f.update(
+                        {WHITEBIT_WITHDRAWABLE: {"__error": {"code": "NETWORK_ERROR", "message": "x"}}}
+                    ),
                 ),
             ),
             # The key right rests on the same file, so it is the first check to fail.
@@ -1433,13 +1586,6 @@ class ConditionalDispatchTests(VenueTestCase):
                 "whitebit",
                 "SOURCE_KEY_RIGHT_UNKNOWN",
                 lambda: evidence_file(self.home, "whitebit").unlink(),
-            ),
-            "withdrawable stale": (
-                "whitebit",
-                "OPERATOR_EVIDENCE_CHANGED",
-                lambda: self.set_evidence(
-                    "whitebit", lambda d: d["withdrawable"].update(readAt="2026-01-01T00:00:00Z")
-                ),
             ),
             "Gate key right withdrawn": (
                 "gate",

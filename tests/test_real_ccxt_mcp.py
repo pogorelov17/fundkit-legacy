@@ -405,8 +405,12 @@ class RealPlanFormTests(RealCcxtMcpTests):
         self.assertIn('"ok":true', result.stdout, result.stdout + result.stderr)
         self.addCleanup(lambda: self.run_cli("stop"))
 
-    # WhiteBIT's two signed reads are POSTs that the recorder answers; they move nothing.
-    WHITEBIT_READS = ("/api/v4/main-account/address", "/api/v4/main-account/balance")
+    # WhiteBIT's signed reads are POSTs that the recorder answers; they move nothing.
+    WHITEBIT_READS = (
+        "/api/v4/main-account/address",
+        "/api/v4/main-account/balance",
+        "/api/v4/main-account/withdrawable-balance",
+    )
 
     def posts(self) -> list[dict]:
         return [
@@ -1019,10 +1023,8 @@ class RealVenueTests(RealCcxtMcpTests):
                     self.assertEqual(result["reconcile"]["uniqueId"], unique)
                     self.assertEqual(result["reconcile"]["read"]["arguments"]["params"], {"uniqueId": unique})
                     self.assertEqual(body["readiness"], "conditional")
-                    # The source balance is the main account's, never the trade account's.
-                    paths = {line["path"] for line in self.wire() if line["id"] == "whitebit"}
-                    self.assertIn("/api/v4/main-account/balance", paths)
-                    self.assertNotIn("/api/v4/trade-account/balance", paths)
+                    self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+                    self.assert_whitebit_typed_reads(body, posts_before)
                 # The recorder refused the request like a lost connection: never sent, never again.
                 self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
                 again, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]})
@@ -1030,8 +1032,12 @@ class RealVenueTests(RealCcxtMcpTests):
                 self.assertEqual(len([line for line in self.posts() if line["id"] == source]), 1)
         self.assert_no_files_with_secrets()
 
-    # WhiteBIT's two signed reads are POSTs that the recorder answers; they move nothing.
-    WHITEBIT_READS = ("/api/v4/main-account/address", "/api/v4/main-account/balance")
+    # WhiteBIT's signed reads are POSTs that the recorder answers; they move nothing.
+    WHITEBIT_READS = (
+        "/api/v4/main-account/address",
+        "/api/v4/main-account/balance",
+        "/api/v4/main-account/withdrawable-balance",
+    )
 
     def posts(self) -> list[dict]:
         return [
@@ -1040,6 +1046,32 @@ class RealVenueTests(RealCcxtMcpTests):
             if request["method"] != "GET"
             and not (request["id"] == "whitebit" and request["path"] in self.WHITEBIT_READS)
         ]
+
+    def assert_whitebit_typed_reads(self, body: dict, posts_before: int) -> None:
+        """The withdrawable USDT came from the real pinned signer, on the same key, host and nonce."""
+        wire = [line for line in self.wire() if line["id"] == "whitebit"]
+        signed = [line for line in wire if line["method"] == "POST"]
+        reads = [line for line in signed if line["path"] in self.WHITEBIT_READS[1:]]
+        # Prepare: main balance, withdrawable balance, main balance; confirm: the same before the card
+        # and after the approval. No ticker and no other field: the documented untickered answer.
+        self.assertEqual(
+            [line["path"].rsplit("/", 1)[1] for line in reads],
+            ["balance", "withdrawable-balance", "balance"] * 3,
+        )
+        for line in reads:
+            built = json.loads(line["body"])
+            self.assertEqual(set(built), {"request", "nonce", "nonceWindow"}, built)
+            self.assertEqual(built["request"], line["path"])
+            self.assertIs(built["nonceWindow"], False)
+        # One key for every signed WhiteBIT request, and strictly increasing nonces in wire order.
+        key = sha256(DOPPLER_CONFIG["WHITEBIT_APIKEY"])
+        self.assertEqual({line["keyHash"] for line in signed}, {key})
+        nonces = [int(json.loads(line["body"])["nonce"]) for line in signed]
+        self.assertEqual(nonces, sorted(set(nonces)), nonces)
+        # Never the trade account, never ccxt's fetchBalance for the amount.
+        self.assertNotIn("/api/v4/trade-account/balance", {line["path"] for line in wire})
+        # WhiteBIT's documented example on 300 USDT: the proven bound, read from the real answers.
+        self.assertTrue(body["plan"]["withdrawable"].startswith("206.550640348154 USDT"), body["plan"])
 
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()

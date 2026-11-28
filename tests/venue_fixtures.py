@@ -633,14 +633,51 @@ def whitebit_address_key(code: str) -> str:
 
 WHITEBIT_ASSETS = params_key("call_implicit_get", "v4PublicGetAssets")
 WHITEBIT_FEES = params_key("call_implicit_get", "v4PublicGetFee")
-WHITEBIT_MAIN = params_key("call_read_method", "fetchBalance", {"account": "main"})
+# The profile host's typed reads (lib/venues/typed-reads.mjs), answered raw as WhiteBIT documents them:
+# POST /api/v4/main-account/balance (no ticker) and POST /api/v4/main-account/withdrawable-balance.
+WHITEBIT_MAIN = params_key("fundkit_typed_read", "mainBalance")
+WHITEBIT_WITHDRAWABLE = params_key("fundkit_typed_read", "withdrawableBalance")
+
+# WhiteBIT's own example response of POST /api/v4/main-account/withdrawable-balance, verbatim
+# (docs.whitebit.com/api-reference/account-wallet/withdrawable-balance, read 2026-11-28): 247.869 of
+# 795.738 held back by unconfirmed deposits, assets.USDT 300.
+WHITEBIT_DOCUMENTED_WITHDRAWABLE = {
+    "totalBalanceStable": "795.738",
+    "lockedBalanceStable": "247.869",
+    "availableBalanceStable": "547.869",
+    "assets": {"ETH": "0.1", "USDT": "300"},
+}
+
+
+def whitebit_main(balance: str = str(BALANCE), pending: str = "0") -> dict:
+    """The raw main-balance answer in WhiteBIT's documented per-currency shape."""
+    return {
+        "BTC": {"main_balance": "0", "pending_deposit_amount": "0"},
+        "USDT": {"main_balance": balance, "pending_deposit_amount": pending},
+    }
+
+
+def whitebit_withdrawable(
+    *, usdt: str | None = "500", total: str = "5000", locked: str = "0", available: str | None = None
+) -> dict:
+    """A withdrawable-balance answer in WhiteBIT's documented shape; by default nothing is held back."""
+    assets = {"ETH": "0.1"}
+    if usdt is not None:
+        assets["USDT"] = usdt
+    return {
+        "totalBalanceStable": total,
+        "lockedBalanceStable": locked,
+        "availableBalanceStable": total if available is None else available,
+        "assets": assets,
+    }
 
 
 def whitebit_fixtures() -> dict:
     fixtures = {
         WHITEBIT_ASSETS: {"USDT": whitebit_asset(), "BTC": {"name": "Bitcoin", "currency_precision": "8"}},
         WHITEBIT_FEES: {f"USDT ({code})": whitebit_fee_row(code) for code in CODES},
-        WHITEBIT_MAIN: {"USDT": {"free": BALANCE, "used": None, "total": BALANCE}},
+        WHITEBIT_MAIN: whitebit_main(),
+        WHITEBIT_WITHDRAWABLE: whitebit_withdrawable(),
     }
     for code in CODES:
         fixtures[whitebit_address_key(code)] = whitebit_address(code)
@@ -677,46 +714,6 @@ ROLES_BOTH = ("source", "deposit-only")
 # Gate's key check (privateAccountGetDetail) answers user_id: the Gate fixture's (gate_fixtures).
 GATE_UID = "1667201533"
 
-# WhiteBIT's own example response of POST /api/v4/main-account/withdrawable-balance, verbatim
-# (docs.whitebit.com/api-reference/account-wallet/withdrawable-balance, read 2026-11-28).
-WHITEBIT_DOCUMENTED_WITHDRAWABLE = {
-    "totalBalanceStable": "795.738",
-    "lockedBalanceStable": "247.869",
-    "availableBalanceStable": "547.869",
-    "assets": {"ETH": "0.1", "USDT": "300"},
-}
-
-
-def whitebit_withdrawable(
-    *,
-    usdt: str | None = "500",
-    total: str = "5000",
-    locked: str = "0",
-    available: str | None = None,
-    age: float = 60,
-    response: dict | None = None,
-) -> dict:
-    """The withdrawable line: WhiteBIT's response in its documented shape, with source and time.
-
-    By default the eligible case: nothing held back (lockedBalanceStable "0", availableBalanceStable
-    equal to totalBalanceStable), so only the per-currency `assets.USDT` limits the amount.
-    """
-    if response is None:
-        assets = {"ETH": "0.1"}
-        if usdt is not None:
-            assets["USDT"] = usdt
-        response = {
-            "totalBalanceStable": total,
-            "lockedBalanceStable": locked,
-            "availableBalanceStable": total if available is None else available,
-            "assets": assets,
-        }
-    return {
-        "response": response,
-        "source": "POST /api/v4/main-account/withdrawable-balance, signed with the bound key",
-        "readAt": iso(age),
-    }
-
 
 def binding(
     exchange: str,
@@ -742,12 +739,11 @@ def binding(
 def whitebit_account(
     *,
     jurisdiction: str = "UA",
-    withdrawable_usdt: str = "500",
     age: float = 60,
     fingerprint: str | None = None,
     roles=ROLES_BOTH,
-    withdrawable: dict | None = None,
 ) -> dict:
+    """The one-time enrollment facts of one WhiteBIT account: entity, contract pins, key right."""
     pins = [
         {
             "network": code,
@@ -775,10 +771,7 @@ def whitebit_account(
             "withdraw": True,
             "source": "whitebit.com/settings/api (API key settings)",
             "checkedAt": iso(age),
-            "addressAllowlist": {"enabled": False},
-            "withdrawLimit": {"none": True},
         },
-        "withdrawable": withdrawable or whitebit_withdrawable(usdt=withdrawable_usdt, age=age),
     }
 
 

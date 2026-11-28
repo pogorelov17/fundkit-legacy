@@ -8,9 +8,10 @@ that exact file into the running session from a terminal (`fundkit evidence impo
 changed since, a legacy unbound file, another key (a rotated key or another account) or another
 account ID holds. Everything goes through the public tools and the plan dispatch.
 
-The second part is WhiteBIT's withdrawable line in the shape WhiteBIT documents for POST
-/api/v4/main-account/withdrawable-balance: `availableBalanceStable` is a stable-coin equivalent,
-never USDT, and `assets.USDT` is the USDT limit.
+The second part is WhiteBIT's withdrawable USDT, read live by the session (typed reads of POST
+/api/v4/main-account/balance and /withdrawable-balance) in the shapes WhiteBIT documents:
+`availableBalanceStable` is a stable-coin equivalent, never taken as USDT, and is bounded in USDT
+without a rate; nothing about the amount comes from the evidence file.
 
 Set FUNDKIT_MATRIX_OUT=<file> to keep the per-scenario matrices as JSON.
 """
@@ -30,6 +31,7 @@ from tests.venue_fixtures import (
     VENUES,
     WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     WHITEBIT_MAIN,
+    WHITEBIT_WITHDRAWABLE,
     doppler_fingerprint,
     evidence_file,
     gate_evidence,
@@ -37,11 +39,10 @@ from tests.venue_fixtures import (
     legacy_evidence,
     whitebit_account,
     whitebit_evidence,
+    whitebit_main,
     whitebit_withdrawable,
     write_evidence,
 )
-
-HELP_ARTICLE = "https://help.whitebit.com/hc/en-gb/articles/14857492129821"
 
 
 def outcome(body: dict) -> str:
@@ -334,46 +335,40 @@ class BoundDispatchTests(BindingTestCase):
 
 
 class WhiteBitWithdrawableTests(BindingTestCase):
-    """WhiteBIT as source: the withdrawable line in WhiteBIT's documented shape."""
+    """WhiteBIT as source: the withdrawable USDT read live in WhiteBIT's documented shapes."""
 
-    def set_line(self, **fields) -> None:
-        self.set_evidence("whitebit", lambda d: d.update(withdrawable=whitebit_withdrawable(**fields)))
+    def set_answers(self, *, withdrawable: dict | None = None, main: dict | None = None) -> None:
+        def change(fixtures):
+            if withdrawable is not None:
+                fixtures[WHITEBIT_WITHDRAWABLE] = withdrawable
+            if main is not None:
+                fixtures[WHITEBIT_MAIN] = main
+
+        self.set_venue("whitebit", change)
         self.fresh_host()
 
-    def test_documented_example_holds_with_the_manual_route(self):
-        self.set_line(response=dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE))
-        body = self.prepare("whitebit", "okx", network="BEP20")
-        self.assertEqual(body["status"], "hold", body)
-        (reason,) = body["reasons"]
-        self.assertEqual(reason["code"], "WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED")
-        self.assertIn("stable-coin equivalent", reason["detail"])
-        self.assertIn("547.869", reason["detail"])
-        manual = reason["manual"]
-        self.assertEqual(manual["source"].split(" ")[0], HELP_ARTICLE)
-        self.assertTrue(any("Withdraw" in step for step in manual["steps"]))
-        self.assertEqual(outcome(body), "manual")
-        # Every network: the same reason, never a plan.
-        body = self.prepare("whitebit", "okx")
-        self.assertEqual({r["code"] for r in body["reasons"]}, {"WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED"})
-        self.assert_nothing_sent()
-
-    def test_eligible_line_is_bounded_by_assets_usdt_and_the_main_balance(self):
-        self.set_line(usdt="600")
+    def test_documented_example_plans_a_provable_amount_automatically(self):
+        self.set_answers(withdrawable=dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE), main=whitebit_main("300"))
         body = self.prepare("whitebit", "okx", network="BEP20")
         self.assertEqual(body["status"], "ready", body)
+        self.assertEqual(outcome(body), "conditional")
+        self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+        self.assertNotIn("withdrawable", {item["fact"] for item in body["conditions"]})
+        self.assertTrue(body["plan"]["withdrawable"].startswith("206.550640348154 USDT proven withdrawable"))
+        self.assert_nothing_sent()
+
+    def test_free_usdt_is_bounded_by_assets_and_the_main_balance_less_pending(self):
+        self.set_answers(withdrawable=whitebit_withdrawable(usdt="600"))
+        body = self.prepare("whitebit", "okx", network="BEP20")
         self.assertEqual(body["plan"]["available"], "600 USDT in main")
-        facts = {item["fact"]: item for item in body["conditions"]}
-        self.assertIn("lockedBalanceStable 0", facts["withdrawable"]["value"])
-        # assets.USDT counts the trade balance too: the main balance read now bounds it.
-        self.set_line(usdt="900")
+        # assets.USDT may count the trade balance too: the main balance less its pending part bounds it.
+        self.set_answers(withdrawable=whitebit_withdrawable(usdt="900"))
         body = self.prepare("whitebit", "okx", network="BEP20")
         self.assertEqual(body["plan"]["available"], "812.44 USDT in main")
-        self.set_line(usdt="0")
-        self.assertEqual(
-            self.prepare("whitebit", "okx", network="BEP20")["reasons"][0]["code"], "INSUFFICIENT_BALANCE"
-        )
-        self.set_venue("whitebit", lambda f: f[WHITEBIT_MAIN]["USDT"].update(free=10, total=10))
-        self.set_line(usdt="600")
+        self.set_answers(main=whitebit_main("812.44", "12.44"))
+        body = self.prepare("whitebit", "okx", network="BEP20")
+        self.assertEqual(body["plan"]["available"], "800 USDT in main")
+        self.set_answers(withdrawable=whitebit_withdrawable(usdt="0"))
         self.assertEqual(
             self.prepare("whitebit", "okx", network="BEP20")["reasons"][0]["code"], "INSUFFICIENT_BALANCE"
         )
@@ -385,15 +380,15 @@ class WhiteBitWithdrawableTests(BindingTestCase):
             "lockedBalanceStable missing": lambda r: r.pop("lockedBalanceStable"),
             "number instead of string": lambda r: r.update(totalBalanceStable=5000),
             "negative available": lambda r: r.update(availableBalanceStable="-1"),
+            "assets.USDT a number": lambda r: r["assets"].update(USDT=500),
         }
         for name, change in cases.items():
             with self.subTest(case=name):
-                line = whitebit_withdrawable()
-                change(line["response"])
-                self.set_evidence("whitebit", lambda d, line=line: d.update(withdrawable=line))
-                self.fresh_host()
+                answer = whitebit_withdrawable()
+                change(answer)
+                self.set_answers(withdrawable=answer)
                 body = self.prepare("whitebit", "okx", network="BEP20")
-                self.assertEqual(body["reasons"][0]["code"], "OPERATOR_EVIDENCE_INVALID", body)
+                self.assertEqual(body["reasons"][0]["code"], "WITHDRAWABLE_UNREADABLE", body)
         self.assert_nothing_sent()
 
 
@@ -409,6 +404,7 @@ class ScenarioMatrixTests(BindingTestCase):
                     body = self.prepare(source, destination)
                     rows[f"{source}->{destination}"] = {
                         "outcome": outcome(body),
+                        "perTransfer": len(body.get("operatorInputs", {}).get("perTransfer", [])),
                         "codes": sorted({reason["code"] for reason in body.get("reasons", [])})
                         if body.get("status") != "ready"
                         else [],
@@ -437,17 +433,43 @@ class ScenarioMatrixTests(BindingTestCase):
             write_evidence(self.home, venue, data)
         scenarios["evidence written, not imported"] = self.matrix()
 
-        self.set_evidence(
+        self.import_evidence("whitebit")
+        self.import_evidence("gate")
+        scenarios["imported; WhiteBIT nothing held back"] = self.matrix()
+
+        # WhiteBIT's documented example (deposits held back), on a main balance of 300 USDT.
+        self.set_venue(
             "whitebit",
-            lambda d: d.update(
-                withdrawable=whitebit_withdrawable(response=dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE))
+            lambda f: f.update(
+                {
+                    WHITEBIT_WITHDRAWABLE: dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE),
+                    WHITEBIT_MAIN: whitebit_main("300"),
+                }
             ),
         )
-        self.import_evidence("gate")
-        scenarios["imported; WhiteBIT withdrawable = WhiteBIT's documented example"] = self.matrix()
+        scenarios["imported; WhiteBIT's documented example (partially locked)"] = self.matrix()
 
-        self.set_evidence("whitebit", lambda d: d.update(withdrawable=whitebit_withdrawable()))
-        scenarios["imported; WhiteBIT withdrawable eligible (nothing held back)"] = self.matrix()
+        self.set_venue(
+            "whitebit",
+            lambda f: f.update(
+                {
+                    WHITEBIT_WITHDRAWABLE: {
+                        **WHITEBIT_DOCUMENTED_WITHDRAWABLE,
+                        "assets": {"ETH": "0.1", "USDT": "0"},
+                    }
+                }
+            ),
+        )
+        scenarios["imported; WhiteBIT USDT fully held back"] = self.matrix()
+
+        self.set_venue(
+            "whitebit",
+            lambda f: f.update(
+                {WHITEBIT_WITHDRAWABLE: {"__error": {"code": "NETWORK_ERROR", "message": "down"}}}
+            ),
+        )
+        scenarios["imported; WhiteBIT withdrawable read unavailable"] = self.matrix()
+        self.set_venue("whitebit", lambda f: f.update({WHITEBIT_WITHDRAWABLE: whitebit_withdrawable()}))
 
         self.doppler.config["WHITEBIT_APIKEY"] = synthetic("whitebit-account-b")
         self.doppler.config["GATE_APIKEY"] = synthetic("gate-account-b")
@@ -456,17 +478,24 @@ class ScenarioMatrixTests(BindingTestCase):
         expected = {
             "no evidence files": {"ready": 36, "conditional": 0, "manual": 0, "held": 20},
             "evidence written, not imported": {"ready": 36, "conditional": 0, "manual": 0, "held": 20},
-            "imported; WhiteBIT withdrawable = WhiteBIT's documented example": {
-                "ready": 36,
-                "conditional": 13,
-                "manual": 7,
-                "held": 0,
-            },
-            "imported; WhiteBIT withdrawable eligible (nothing held back)": {
+            "imported; WhiteBIT nothing held back": {"ready": 36, "conditional": 20, "manual": 0, "held": 0},
+            "imported; WhiteBIT's documented example (partially locked)": {
                 "ready": 36,
                 "conditional": 20,
                 "manual": 0,
                 "held": 0,
+            },
+            "imported; WhiteBIT USDT fully held back": {
+                "ready": 36,
+                "conditional": 13,
+                "manual": 0,
+                "held": 7,
+            },
+            "imported; WhiteBIT withdrawable read unavailable": {
+                "ready": 36,
+                "conditional": 13,
+                "manual": 0,
+                "held": 7,
             },
             "account B keys with account A's evidence": {
                 "ready": 36,
@@ -481,12 +510,17 @@ class ScenarioMatrixTests(BindingTestCase):
                 self.assertEqual(self.counts(rows), expected[name], rows)
                 affected = {key for key, row in rows.items() if row["outcome"] != "ready"}
                 self.assertLessEqual(affected, whitebit_pairs | gate_sources)
-        manual = {
-            k
-            for k, r in scenarios[next(iter(k for k in scenarios if "documented" in k))].items()
-            if r["outcome"] == "manual"
-        }
-        self.assertEqual(manual, {f"whitebit->{d}" for d in VENUES if d != "whitebit"})
+        whitebit_sources = {f"whitebit->{d}" for d in VENUES if d != "whitebit"}
+        for name, code in {
+            "imported; WhiteBIT USDT fully held back": "INSUFFICIENT_BALANCE",
+            "imported; WhiteBIT withdrawable read unavailable": "WITHDRAWABLE_UNREADABLE",
+        }.items():
+            held = {k for k, r in scenarios[name].items() if r["outcome"] == "held"}
+            self.assertEqual(held, whitebit_sources, name)
+            self.assertEqual({tuple(scenarios[name][k]["codes"]) for k in held}, {(code,)}, name)
+        # No ready pair, in any scenario, rests on a per-transfer value typed by the operator.
+        for name, rows in scenarios.items():
+            self.assertEqual({r["perTransfer"] for r in rows.values()}, {0}, name)
         self.assert_nothing_sent()
         out = os.environ.get("FUNDKIT_MATRIX_OUT")
         if out:

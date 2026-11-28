@@ -13,6 +13,8 @@
 //   * withdraw and transfer ask for the native form like ccxt-mcp (elicitation/create with one
 //     required boolean `confirm` and ccxt-mcp's exact message format), check maxTransferValue,
 //     and record a dispatch only when not dryRun;
+//   * fundkit_typed_read answers from fixtures "fundkit_typed_read:<read>" (a {"__sequence": [...]}
+//     answers its items in turn);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
 //     answers call_implicit_get / call_read_method in ccxt-mcp's envelope {ok, data}; a value
 //     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call.
@@ -52,6 +54,7 @@ const TOOL_NAMES = [
   'withdraw',
   'transfer',
   'get_deposit_address',
+  'fundkit_typed_read',
 ];
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -105,6 +108,7 @@ function accountUid() {
 }
 
 let hostCapabilities = {};
+const sequenceCounts = new Map();
 let nextRequestId = 1;
 const pendingAnswers = new Map();
 
@@ -279,6 +283,19 @@ async function callTool(name, args) {
       const delayMs = Number(args.params?.fakeDelayMs ?? 0);
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return textResult({ method: args.method, rows: [] });
+    }
+    case 'fundkit_typed_read': {
+      // The profile host's typed reads (lib/session/ccxt-host.mjs), answered from fixtures keyed
+      // "fundkit_typed_read:<read>"; {"__sequence": [...]} answers its items in turn, then the last.
+      let data = fixture(name, { method: args.read });
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `typed:${args.read}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
+      if (data === undefined) return failure('UNKNOWN_READ');
+      return envelope(data);
     }
     case 'withdraw':
     case 'transfer':
