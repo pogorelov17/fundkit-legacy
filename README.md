@@ -65,7 +65,11 @@ and adds two native tools: a verified deposit address with an inline QR, and an
 exchange-to-exchange transfer confirmed on one bound card. They serve all eight venues on both
 ends: Binance, Bybit, OKX, Bitget, Gate, KuCoin and MEXC from live reads, and WhiteBIT (and Gate as
 a source) also from the operator's local evidence file, marked `conditional`
-([operator evidence](references/recipients.md#operator-evidence)). Gate and WhiteBIT as
+([operator evidence](references/recipients.md#operator-evidence)): each record is bound to one API
+key's fingerprint (`fundkit evidence fingerprint <venue>`) and is used only after the operator imports
+the file into the session from a terminal (`fundkit evidence import <venue>`). A WhiteBIT source
+holds, with WhiteBIT's own withdrawal form as the manual route, unless WhiteBIT's withdrawable-balance
+response shows nothing held back. Gate and WhiteBIT as
 destination run only in a session started with `--allow-provisioning` for that venue
 ([by venue](references/recipients.md#native-tools-by-venue)).
 

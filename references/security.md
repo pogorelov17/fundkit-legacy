@@ -214,8 +214,15 @@ used for its key rights only.
   operator's local [evidence file](recipients.md#operator-evidence) (native tools), and its
   `withdraw` and `transfer` go to the native form like every other venue's. The native route gates
   still apply: a WhiteBIT-source plan needs the evidence file's key, allowlist, limit and a fresh
-  withdrawable line, and is `conditional`; without them it holds, and the manual sheet in
-  WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that file's `key` line too;
+  withdrawable line that shows nothing held back, and is `conditional`; without them it holds, and
+  the manual sheet in WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that
+  file's `key` line too. Every record is bound to one API key by its non-secret fingerprint, which
+  the session daemon computes from the credentials it holds (Gate: also to the user ID Gate's key
+  check shows); a file counts only after the operator imported it into the session from a terminal
+  (`fundkit evidence import`, refused for a host broker), and a change after the import, another or
+  rotated key, or another account ID holds. A plan's source key must still have the fingerprint it
+  was prepared with (`CREDENTIALS_CHANGED`). This does not stop a process that already runs as the
+  operator with a terminal ([operator evidence](recipients.md#import-into-the-session));
 - MEXC's `apiKeyInfo` read (`GET /api/v3/apiKeyInfo`, the key's own permissions) is forwarded on
   every role and on a plan profile; the session adds the profile's own `accessKey` to it, replacing
   any the caller sent, so the answer is always about this key. The key never leaves the session

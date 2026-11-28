@@ -162,9 +162,16 @@ Gate and WhiteBIT as destination need a session started with `--allow-provisioni
 venue, otherwise `PROVISIONING_NOT_AUTHORIZED`. An answer with `verification` or `readiness`
 `conditional` relies on operator evidence: before the card (or with the address), list every
 `conditions[]` fact with its `source` and `at`, and say it is operator evidence, not an API field.
-Never write, edit or create the evidence file, never pass its facts to a tool, and never ask the
-user to paste them into the chat: the operator updates it outside the chat. A hold that names it
-(`OPERATOR_EVIDENCE_MISSING`, `_STALE`, `_INVALID`, `_UNSAFE`, `_CHANGED`) is reported as is. Tell
+Never write, edit, create or import the evidence file (`fundkit evidence import` is the operator's
+step, in their own terminal; never run it, never speak the session socket), never pass its facts to a
+tool, and never ask the user to paste them into the chat: the operator updates it outside the chat.
+Each record is bound to one API key (its fingerprint) and, on Gate, to the account's user ID; the
+session uses only the record bound to the connected key, from a file the operator imported. A hold
+that names it (`OPERATOR_EVIDENCE_MISSING`, `_STALE`, `_INVALID`, `_UNSAFE`, `_CHANGED`,
+`_NOT_IMPORTED`, `_UNBOUND`, `_BINDING_MISMATCH`, `_SCOPE`, or a reason's `evidence` field) is
+reported as is, with its message (it says what the operator does). A WhiteBIT source that holds with
+`reasons[].manual` (`WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED`) can only be withdrawn in WhiteBIT's own
+form: show those steps only if the user asks, as with any manual flow. Tell
 the user the exact reason of every hold; use the manual flows below only if the user asks for them.
 
 ## Hard rules
