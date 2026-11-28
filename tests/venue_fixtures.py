@@ -28,6 +28,7 @@ from tests.native_support import (
     params_key,
     set_binance_address,
 )
+from tests.support import DOPPLER_CONFIG
 
 CODES = ("TRC20", "BEP20", "ERC20", "TON")
 VENUES = ("binance", "bybit", "okx", "bitget", "gate", "kucoin", "mexc", "whitebit")
@@ -661,7 +662,92 @@ def iso(seconds_ago: float = 0) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
 
 
-def whitebit_evidence(*, jurisdiction: str = "UA", withdrawable_usdt: str = "500", age: float = 60) -> dict:
+# The key fingerprint `fundkit evidence fingerprint <venue>` prints (lib/venues/evidence.mjs
+# keyFingerprint): not secret, stable for one API key, different for a rotated or another key.
+def key_fingerprint(exchange: str, api_key: str) -> str:
+    text = f"fundkit key fingerprint v1\n{exchange}\n{api_key}"
+    return "fk1:" + hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def doppler_fingerprint(exchange: str, config: dict | None = None) -> str:
+    return key_fingerprint(exchange, (config or DOPPLER_CONFIG)[f"{exchange.upper()}_APIKEY"])
+
+
+ROLES_BOTH = ("source", "deposit-only")
+# Gate's key check (privateAccountGetDetail) answers user_id: the Gate fixture's (gate_fixtures).
+GATE_UID = "1667201533"
+
+# WhiteBIT's own example response of POST /api/v4/main-account/withdrawable-balance, verbatim
+# (docs.whitebit.com/api-reference/account-wallet/withdrawable-balance, read 2026-11-28).
+WHITEBIT_DOCUMENTED_WITHDRAWABLE = {
+    "totalBalanceStable": "795.738",
+    "lockedBalanceStable": "247.869",
+    "availableBalanceStable": "547.869",
+    "assets": {"ETH": "0.1", "USDT": "300"},
+}
+
+
+def whitebit_withdrawable(
+    *,
+    usdt: str | None = "500",
+    total: str = "5000",
+    locked: str = "0",
+    available: str | None = None,
+    age: float = 60,
+    response: dict | None = None,
+) -> dict:
+    """The withdrawable line: WhiteBIT's response in its documented shape, with source and time.
+
+    By default the eligible case: nothing held back (lockedBalanceStable "0", availableBalanceStable
+    equal to totalBalanceStable), so only the per-currency `assets.USDT` limits the amount.
+    """
+    if response is None:
+        assets = {"ETH": "0.1"}
+        if usdt is not None:
+            assets["USDT"] = usdt
+        response = {
+            "totalBalanceStable": total,
+            "lockedBalanceStable": locked,
+            "availableBalanceStable": total if available is None else available,
+            "assets": assets,
+        }
+    return {
+        "response": response,
+        "source": "POST /api/v4/main-account/withdrawable-balance, signed with the bound key",
+        "readAt": iso(age),
+    }
+
+
+def binding(
+    exchange: str,
+    *,
+    fingerprint: str | None = None,
+    roles=ROLES_BOTH,
+    platform: str,
+    account_id: str | None = None,
+    age: float = 60,
+) -> dict:
+    account = {"platform": platform, "label": "operator's main account (synthetic)"}
+    if account_id is not None:
+        account["id"] = account_id
+    return {
+        "keyFingerprint": fingerprint or doppler_fingerprint(exchange),
+        "roles": list(roles),
+        "account": account,
+        "source": f"fundkit evidence fingerprint {exchange} (Doppler fundkit-test/prd)",
+        "boundAt": iso(age),
+    }
+
+
+def whitebit_account(
+    *,
+    jurisdiction: str = "UA",
+    withdrawable_usdt: str = "500",
+    age: float = 60,
+    fingerprint: str | None = None,
+    roles=ROLES_BOTH,
+    withdrawable: dict | None = None,
+) -> dict:
     pins = [
         {
             "network": code,
@@ -675,9 +761,9 @@ def whitebit_evidence(*, jurisdiction: str = "UA", withdrawable_usdt: str = "500
         for direction in ("deposit", "withdraw")
     ]
     return {
-        "version": 1,
-        "venue": "whitebit",
-        "writtenBy": "operator (synthetic test record)",
+        "binding": binding(
+            "whitebit", fingerprint=fingerprint, roles=roles, platform="WhiteBIT.com", age=age
+        ),
         "entity": {
             "name": "WhiteBIT.com",
             "jurisdiction": jurisdiction,
@@ -687,28 +773,62 @@ def whitebit_evidence(*, jurisdiction: str = "UA", withdrawable_usdt: str = "500
         "contracts": pins,
         "key": {
             "withdraw": True,
-            "source": "WhiteBIT API keys page",
+            "source": "whitebit.com/settings/api (API key settings)",
             "checkedAt": iso(age),
             "addressAllowlist": {"enabled": False},
             "withdrawLimit": {"none": True},
         },
-        "withdrawable": {
-            "USDT": withdrawable_usdt,
+        "withdrawable": withdrawable or whitebit_withdrawable(usdt=withdrawable_usdt, age=age),
+    }
+
+
+def whitebit_evidence(*, accounts: list | None = None, **account) -> dict:
+    return {
+        "version": 2,
+        "venue": "whitebit",
+        "writtenBy": "operator (synthetic test record)",
+        "accounts": accounts or [whitebit_account(**account)],
+    }
+
+
+def gate_account(
+    *,
+    withdraw: bool = True,
+    age: float = 60,
+    fingerprint: str | None = None,
+    roles=ROLES_BOTH,
+    account_id: str = GATE_UID,
+) -> dict:
+    return {
+        "binding": binding(
+            "gate", fingerprint=fingerprint, roles=roles, platform="Gate", account_id=account_id, age=age
+        ),
+        "key": {"withdraw": withdraw, "source": "Gate API key management page", "checkedAt": iso(age)},
+    }
+
+
+def gate_evidence(*, accounts: list | None = None, **account) -> dict:
+    return {
+        "version": 2,
+        "venue": "gate",
+        "writtenBy": "operator (synthetic test record)",
+        "accounts": accounts or [gate_account(**account)],
+    }
+
+
+def legacy_evidence(venue: str) -> dict:
+    """A version 1 file as round 4 documented it: facts at the top level, bound to no key."""
+    record = whitebit_account() if venue == "whitebit" else gate_account()
+    record.pop("binding")
+    if venue == "whitebit":
+        record["withdrawable"] = {
+            "USDT": "500",
             "pendingDeposit": "0",
             "availableBalanceStable": {"value": "5000", "unit": "USDT"},
             "source": "POST /api/v4/main-account/withdrawable-balance",
-            "readAt": iso(age),
-        },
-    }
-
-
-def gate_evidence(*, withdraw: bool = True, age: float = 60) -> dict:
-    return {
-        "version": 1,
-        "venue": "gate",
-        "writtenBy": "operator (synthetic test record)",
-        "key": {"withdraw": withdraw, "source": "Gate API key management page", "checkedAt": iso(age)},
-    }
+            "readAt": iso(60),
+        }
+    return {"version": 1, "venue": venue, "writtenBy": "operator (synthetic test record)", **record}
 
 
 def all_evidence() -> dict:

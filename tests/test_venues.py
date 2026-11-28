@@ -31,6 +31,7 @@ from tests.venue_fixtures import (
     MEXC_NETWORKS,
     VENUES,
     WHITEBIT_ASSETS,
+    WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
     address,
@@ -82,7 +83,6 @@ class VenueTestCase(NativeTestCase):
         self.fixtures = all_venue_fixtures()
         self.write_fixtures()
         self.evidence = all_evidence()
-        self.write_all_evidence()
         # --keep: the session outlives a host, so a case can start fresh profiles (no cached key check).
         self.session(
             "--keep",
@@ -91,15 +91,19 @@ class VenueTestCase(NativeTestCase):
             *self.provisioning,
             passphrases=PASSPHRASES,
         )
+        # The operator writes each evidence file and imports it into this session in a terminal.
+        self.write_all_evidence()
         self.host_t3 = self.t3()
 
     def address(self, exchange: str, network: str) -> tuple[dict, bool]:
+        self.drain_terminals()
         body, is_error, _ = self.host_t3.tool_full(
             "fundkit_deposit_address", {"exchange": exchange, "network": network}, timeout=120
         )
         return body, is_error
 
     def prepare(self, source: str, destination: str, **extra) -> dict:
+        self.drain_terminals()
         body, _, _ = self.host_t3.tool_full(
             "fundkit_transfer_prepare",
             {"from": source, "to": destination, "amount": AMOUNT, **extra},
@@ -125,10 +129,14 @@ class VenueTestCase(NativeTestCase):
     def write_all_evidence(self) -> None:
         for venue, data in self.evidence.items():
             write_evidence(self.home, venue, data)
+            self.import_evidence(venue, expect=None)
 
-    def set_evidence(self, venue: str, change) -> None:
-        change(self.evidence[venue])
+    def set_evidence(self, venue: str, change, *, whole: bool = False, imported: bool = True) -> None:
+        """Change the operator's record (its first bound account, or the whole file) and import it."""
+        change(self.evidence[venue] if whole else self.evidence[venue]["accounts"][0])
         write_evidence(self.home, venue, self.evidence[venue])
+        if imported:
+            self.import_evidence(venue, expect=None)
 
     def whitebit_calls(self, method: str) -> list[dict]:
         return [
@@ -844,6 +852,7 @@ class HeadlessVenueTests(NativeTestCase):
 
     def test_whitebit_without_provisioning_consent_holds_before_the_address_read(self):
         write_evidence(self.home, "whitebit", whitebit_evidence())
+        self.import_evidence("whitebit")
         host = self.t3()
         body, is_error, _ = host.tool_full(
             "fundkit_deposit_address", {"exchange": "whitebit", "network": "TON"}
@@ -932,14 +941,15 @@ class WhiteBitRecipientTests(VenueTestCase):
                 "OPERATOR_EVIDENCE_INVALID",
                 lambda d: d["contracts"][2].update(explorer="https://bscscan.com/token/0x" + "2" * 40),
             ),
-            "wrong venue": ("OPERATOR_EVIDENCE_INVALID", lambda d: d.update(venue="gate")),
-            "wrong version": ("OPERATOR_EVIDENCE_INVALID", lambda d: d.update(version=2)),
+            "wrong venue": ("OPERATOR_EVIDENCE_INVALID", ("whole", lambda d: d.update(venue="gate"))),
+            "unknown version": ("OPERATOR_EVIDENCE_INVALID", ("whole", lambda d: d.update(version=3))),
         }
-        self.assertEqual(self.evidence["whitebit"]["contracts"][2]["network"], "BEP20")
+        self.assertEqual(self.evidence["whitebit"]["accounts"][0]["contracts"][2]["network"], "BEP20")
         for name, (code, change) in cases.items():
             with self.subTest(case=name):
                 self.reset()
-                self.set_evidence("whitebit", change)
+                whole = isinstance(change, tuple)
+                self.set_evidence("whitebit", change[1] if whole else change, whole=whole)
                 self.hold_case("BEP20", code, address_read=False)
         self.assert_nothing_sent()
 
@@ -1132,21 +1142,43 @@ class WhiteBitRouteTests(VenueTestCase):
                     )
                 ),
             ),
-            "cap in a stable-coin equivalent": (
-                "WITHDRAWABLE_CAP_UNIT",
-                evidence(lambda d: d["withdrawable"]["availableBalanceStable"].update(unit="USD")),
+            "withdrawable line in the round-4 shape": (
+                "OPERATOR_EVIDENCE_INVALID",
+                evidence(
+                    lambda d: d.update(
+                        withdrawable={
+                            "USDT": "500",
+                            "pendingDeposit": "0",
+                            "availableBalanceStable": {"value": "5000", "unit": "USDT"},
+                            "source": "POST /api/v4/main-account/withdrawable-balance",
+                            "readAt": d["withdrawable"]["readAt"],
+                        }
+                    )
+                ),
             ),
-            "withdrawable above main minus pending": (
-                "READS_DISAGREE",
-                evidence(lambda d: d["withdrawable"].update(pendingDeposit="400")),
+            "WhiteBIT's documented example (deposits held back)": (
+                "WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED",
+                evidence(lambda d: d["withdrawable"].update(response=dict(WHITEBIT_DOCUMENTED_WITHDRAWABLE))),
+            ),
+            "available below total with nothing locked": (
+                "WITHDRAWABLE_ACCOUNT_CAP_UNRESOLVED",
+                evidence(lambda d: d["withdrawable"]["response"].update(availableBalanceStable="4999")),
+            ),
+            "availableBalanceStable given a unit": (
+                "OPERATOR_EVIDENCE_INVALID",
+                evidence(
+                    lambda d: d["withdrawable"]["response"].update(
+                        availableBalanceStable={"value": "5000", "unit": "USDT"}
+                    )
+                ),
+            ),
+            "USDT not in assets": (
+                "INSUFFICIENT_BALANCE",
+                evidence(lambda d: d["withdrawable"]["response"]["assets"].pop("USDT")),
             ),
             "withdrawable too small": (
                 "INSUFFICIENT_BALANCE",
-                evidence(lambda d: d["withdrawable"].update(USDT="10")),
-            ),
-            "cap too small": (
-                "INSUFFICIENT_BALANCE",
-                evidence(lambda d: d["withdrawable"]["availableBalanceStable"].update(value="20")),
+                evidence(lambda d: d["withdrawable"]["response"]["assets"].update(USDT="10")),
             ),
             "EEA account": ("ENTITY_RESTRICTED", evidence(lambda d: d["entity"].update(jurisdiction="DE"))),
             "no withdraw pin": (
@@ -1392,7 +1424,9 @@ class ConditionalDispatchTests(VenueTestCase):
             "withdrawable changed": (
                 "whitebit",
                 "OPERATOR_EVIDENCE_CHANGED",
-                lambda: self.set_evidence("whitebit", lambda d: d["withdrawable"].update(USDT="499")),
+                lambda: self.set_evidence(
+                    "whitebit", lambda d: d["withdrawable"]["response"]["assets"].update(USDT="499")
+                ),
             ),
             # The key right rests on the same file, so it is the first check to fail.
             "evidence removed": (

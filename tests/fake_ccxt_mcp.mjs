@@ -4,8 +4,8 @@
 //
 // Behavior the tests rely on:
 //   * key checks (call_implicit_get on a venue's key-check method) answer with key metadata that,
-//     like the real venues', also names an account UID, from $HOME/fake-uids.json ({"okx": "..."})
-//     or UID-<EXCHANGE>-1; exchanges listed in $HOME/fake-key-check-errors.json fail it (AUTH_FAILED);
+//     like the real venues', also names an account UID, from $HOME/fake-uids.json ({"okx": "..."},
+//     or {"okx:<sha256 of the API key>": "..."} for one key) or UID-<EXCHANGE>-1; exchanges listed in $HOME/fake-key-check-errors.json fail it (AUTH_FAILED);
 //   * the UID-only reads older instructions used answer with just the UID;
 //   * every other call_implicit_get echoes the credentials back, raw, JSON-escaped and
 //     URL-encoded, the way a careless exchange error might;
@@ -81,7 +81,20 @@ record({
   envHashes: Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name, sha256(value)])),
 });
 
+/** The UID override for this key ("<exchange>:<sha256 of the API key>"), or null. */
+function keyUid() {
+  try {
+    const overrides = JSON.parse(fs.readFileSync(UID_OVERRIDES_PATH, 'utf8'));
+    return overrides[`${exchange}:${sha256(credential('APIKEY') ?? '')}`] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function accountUid() {
+  // A per-key override first: two keys of one exchange can be two accounts.
+  const byKey = keyUid();
+  if (byKey) return byKey;
   try {
     const overrides = JSON.parse(fs.readFileSync(UID_OVERRIDES_PATH, 'utf8'));
     if (overrides[exchange]) return overrides[exchange];
@@ -252,7 +265,13 @@ async function callTool(name, args) {
       return textResult({ USDT: { free: 1000, used: 0, total: 1000 } });
     case 'call_implicit_get': {
       const data = fixture(name, args);
-      return data === undefined ? implicitGet(args) : envelope(data);
+      if (data === undefined) return implicitGet(args);
+      // A key-check fixture answers with another account's UID for a key that has its own override.
+      const keyCheck = KEY_CHECKS[exchange];
+      if (keyCheck && args.method === keyCheck[0] && keyUid() && data && typeof data === 'object') {
+        return envelope({ ...data, [keyCheck[1]]: keyUid() });
+      }
+      return envelope(data);
     }
     case 'call_read_method': {
       const data = fixture(name, args);

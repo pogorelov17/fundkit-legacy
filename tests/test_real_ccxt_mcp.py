@@ -37,7 +37,7 @@ from tests.support import (
 )
 from tests.test_manual import MANUAL
 from tests.test_native import NOTICE
-from tests.venue_fixtures import IDS, all_evidence, write_evidence
+from tests.venue_fixtures import IDS, gate_evidence, whitebit_evidence, write_evidence
 from tests.venue_fixtures import address as venue_address
 from tests.venue_fixtures import memo as venue_memo
 
@@ -843,8 +843,6 @@ class RealVenueTests(RealCcxtMcpTests):
     def setUp(self):
         super().setUp()
         (self.home / "recorder-venues.json").write_text(json.dumps(real_venue_answers.all_answers()))
-        for venue, data in all_evidence().items():
-            write_evidence(self.home, venue, data)
         self.session(
             "--keep",
             "--passphrase",
@@ -853,6 +851,11 @@ class RealVenueTests(RealCcxtMcpTests):
             "gate,whitebit",
             passphrases=PASSPHRASES,
         )
+        # The recorder's Gate key check answers user_id 1 (tests/real_venue_answers.py).
+        evidence = {"whitebit": whitebit_evidence(), "gate": gate_evidence(account_id="1")}
+        for venue, data in evidence.items():
+            write_evidence(self.home, venue, data)
+            self.import_evidence(venue)
         self.addCleanup(lambda: self.run_cli("stop"))
 
     def set_answer(self, venue: str, path: str, answer) -> None:
