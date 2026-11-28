@@ -120,8 +120,9 @@ read finds no address, the operator creates one once in the exchange app, and th
    row. A row's asset field is compared with USDT only as the venue documents it: Bybit `coin`
    ("Coin"), OKX `ccy` ("Currency"), Bitget `coin` ("Token name") and MEXC `coin` (USDT on every
    network in its example) name the asset. KuCoin's v3 reference lists `currency` without a
-   description; it stays compared, as before. Binance's raw `coin` is the address space and is
-   not compared ([Binance](#binance)). Gate and WhiteBIT address rows carry no asset field. On Bitget and MEXC the raw endpoint is itself funds-gated and is used alone, because
+   description; it stays compared, as before. Binance's list `coin` is the address space: it
+   is checked only where Binance documents its value (`ETH` on EVM networks), and its
+   single-address `coin` is not compared ([Binance](#binance-address-space)). Gate and WhiteBIT address rows carry no asset field. On Bitget and MEXC the raw endpoint is itself funds-gated and is used alone, because
    ccxt's normalized read sends or parses the wrong network id there.
 4. **Address check** ([below](#address-checks)) and [memo check](#memo-absent-versus-empty).
 5. **Show** the address and the memo (or `none`) each in its own code block, copied
@@ -231,30 +232,46 @@ a read is not documented.
 
 | Step | Call | Check |
 |---|---|---|
-| network data | `call_read_method {"exchange":"binance","account":"<alias>","method":"fetchDepositWithdrawFee","args":["USDT"],"includeInfo":true}` | `info.networkList[]`: `network` (`BSC`, `TRX`, `ETH`, `TON`), `depositEnable`, `contractAddress`, `withdrawTag` |
+| network data | `call_read_method {"exchange":"binance","account":"<alias>","method":"fetchDepositWithdrawFee","args":["USDT"],"includeInfo":true}` | `info.networkList[]`: `network` (`BSC`, `TRX`, `ETH`, `TON`), `depositEnable`, `contractAddress`, `contractAddressUrl` (every network's, for the explorer origin), `withdrawTag` |
 | key check | `call_implicit_get {"exchange":"binance","account":"<alias>","method":"sapiGetAccountApiRestrictions"}` | `enableReading: true`; report `enableWithdrawals`, `enableInternalTransfer`, `ipRestrict` and `permitsUniversalTransfer` as shown (a withdrawal-enabled key is fine on a deposit-only profile) |
-| gated read | `call_read_method {"exchange":"binance","account":"<alias>","method":"fetchDepositAddress","args":["USDT"],"params":{"network":"<code>"},"includeInfo":true}` | sends only `GET /sapi/v1/capital/deposit/address` with `network=<id>`; unified `network` (derived by ccxt from the explorer `url`) must be the chosen code |
-| raw read | `call_implicit_get {"exchange":"binance","account":"<alias>","method":"sapiGetCapitalDepositAddressList","params":{"coin":"USDT","network":"<id>"}}` | exactly one row with `isDefault: 1`; its `address` and `tag` equal the gated `info` |
+| gated read | `call_read_method {"exchange":"binance","account":"<alias>","method":"fetchDepositAddress","args":["USDT"],"params":{"network":"<code>"},"includeInfo":true}` | sends only `GET /sapi/v1/capital/deposit/address` with `coin=USDT` and `network=<id>`; unified `network` (derived by ccxt from the explorer `url`) must be the chosen code, and the origin of `info.url` must be the [origin of exactly one](#binance-explorer-origin) `contractAddressUrl` in the whole `networkList`, that of `<id>` |
+| raw read | `call_implicit_get {"exchange":"binance","account":"<alias>","method":"sapiGetCapitalDepositAddressList","params":{"coin":"USDT","network":"<id>"}}` | exactly one row with `isDefault: 1`; its `address` and `tag` equal the gated `info`; on `BSC` and `ETH` its `coin` is `ETH` or `USDT` ([address space](#binance-address-space)) |
 
 - Memo: raw `tag`, where `""` means none and a missing `tag` holds ([memo rule](#memo-absent-versus-empty)).
   Binance publishes no deposit memo flag (`withdrawTag` is about withdrawals from Binance), so
   the address row is the evidence ("no published flag").
 - Rows with `isDefault: 0` are older addresses of the account and are not eligible. Two rows
   with `isDefault: 1`: hold.
-- **The raw `coin` is the address space, not the asset.** Binance's
-  [capital reference](https://developers.binance.com/docs/wallet/capital) says of the list:
-  "coin here means network address space, ETH for all EVM-like network", and of
-  `GET /sapi/v1/capital/deposit/address`: "`coin` refers to the parent network address format
-  that the address is using". A USDT row can therefore say `TRX` (TRC20), `ETH` (BEP20 and
-  ERC20: one shared EVM address) or `TONMAIN` (TON). Neither read's `coin` is compared with
-  USDT, and it is never mapped to a chain. USDT rests on the `networkList` row of the USDT
-  currency read (`coin: "USDT"`, the reference contract, `depositEnable: true`) and the
-  `coin=USDT` requests; the chain rests on the `network=<id>` requests and the gated unified
-  `network`; ownership on the account's own `isDefault: 1` row, with the same `address` and
-  `tag` in both reads. (A fundkit revision before this rule compared the list's `coin` and held
+- <a id="binance-address-space"></a>**The list's `coin` is the address space, not the asset.**
+  Binance's [capital reference](https://developers.binance.com/docs/wallet/capital) (read
+  2026-11-28; the page shows no date) describes the response `coin` of
+  `GET /sapi/v1/capital/deposit/address/list`: "coin here means network address space, ETH for
+  all EVM-like network". So on `BSC` and `ETH` (BEP20 and ERC20: one shared EVM address) a list
+  row must say `ETH`, or `USDT` as rows that name the asset did before; `TRX`, `TONMAIN` or any
+  other value there is conflicting data and holds (`WRONG_CHAIN`). A row without `coin` is
+  accepted, as before. Binance documents no address-space value for Tron or TON, so `TRC20` and
+  `TON` list rows are not compared (a live account showed `TRX` and `TONMAIN`), and the field is
+  never mapped to a chain.
+- **The single-address `coin` is not documented.** On `GET /sapi/v1/capital/deposit/address`
+  the sentence "coin refers to the parent network address format that the address is using"
+  describes the `coin` *query parameter*; the response `coin` has only an example value. It is
+  compared neither with USDT nor with the list's `coin`.
+- USDT rests on the `networkList` row of the USDT currency read (`coin: "USDT"`, the reference
+  contract, `depositEnable: true`) and the `coin=USDT` requests; the chain on the
+  `network=<id>` requests, the gated unified `network` and the explorer origin (below);
+  ownership on the account's own `isDefault: 1` row, with the same `address` and `tag` in both
+  reads. (A fundkit revision before these rules compared the list's `coin` with USDT and held
   `WRONG_COIN` on all four chains of a live Binance account.)
-- An explorer `url` for another chain changes the unified `network` (an `etherscan.io` URL
-  gave `ERC20` for a `BEP20` request, verified offline): hold.
+- <a id="binance-explorer-origin"></a>**Explorer origin.** ccxt 4.5.85 derives the unified
+  `network` from the explorer `url`: it keeps the *last* USDT network whose
+  `contractAddressUrl` scheme and host start the url. If two networks shared an explorer
+  origin, the unified network would depend on their order in the list. So, besides the unified
+  network, the exact origin (scheme, host, port; never the path) of the gated `info.url` must
+  equal the origin of exactly one `contractAddressUrl` in the whole USDT `networkList`, and
+  that network must be `<id>`. A missing or non-http(s) url holds `BAD_RESPONSE`; no network
+  with that origin (a missing `contractAddressUrl` included) holds `NO_ROW`; several hold
+  `AMBIGUOUS_ROWS`; another network holds `WRONG_CHAIN` (an `etherscan.io` URL on a `BEP20`
+  request, verified offline).
 - **Minimum.** ccxt 4.5.85 maps `depositDust` to the deposit minimum. Binance's reference shows
   that field only as an example value and does not say what it means (`withdrawMin` and the
   other fields are named for what they are). A live field without documented meaning is not
