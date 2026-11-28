@@ -19,6 +19,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests import real_venue_answers
 from tests.native_support import T3Host, choose, resume, submit_card, t3_secret_file
 from tests.support import (
     DOPPLER_CONFIG,
@@ -36,6 +37,9 @@ from tests.support import (
 )
 from tests.test_manual import MANUAL
 from tests.test_native import NOTICE
+from tests.venue_fixtures import IDS
+from tests.venue_fixtures import address as venue_address
+from tests.venue_fixtures import memo as venue_memo
 
 REAL_SERVER = os.environ.get("FUNDKIT_REAL_CCXT_MCP")
 RECORDER = ROOT / "tests" / "real_ccxt_recorder.mjs"
@@ -813,3 +817,184 @@ class RealPlanFormTests(RealCcxtMcpTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealVenueTests(RealCcxtMcpTests):
+    """OKX, Bitget, Gate, KuCoin and MEXC through the pinned ccxt 4.5.85; WhiteBIT holds before a read.
+
+    One operator session with the three passphrases typed and Gate's provisioning read allowed. The
+    venues answer from tests/real_venue_answers.py; the recorder refuses every non-GET request, so a
+    withdrawal ccxt builds after one approved card is recorded and never sent.
+    """
+
+    test_real_server_end_to_end = None
+    test_every_other_ccxt_venue_is_refused_before_secrets_or_a_server = None
+
+    def setUp(self):
+        super().setUp()
+        (self.home / "recorder-venues.json").write_text(json.dumps(real_venue_answers.all_answers()))
+        self.session(
+            "--keep",
+            "--passphrase",
+            "okx,bitget,kucoin",
+            "--allow-provisioning",
+            "gate",
+            passphrases=PASSPHRASES,
+        )
+        self.addCleanup(lambda: self.run_cli("stop"))
+
+    def set_answer(self, venue: str, path: str, answer) -> None:
+        answers = json.loads((self.home / "recorder-venues.json").read_text())
+        answers[venue][path] = answer
+        (self.home / "recorder-venues.json").write_text(json.dumps(answers))
+
+    def host(self, decisions=None) -> T3Host:
+        host = T3Host(self.host_env, decisions=decisions)
+        self.hosts.append(host)
+        return host
+
+    def requests_of(self, venue: str, path: str) -> list[dict]:
+        return [line for line in self.wire() if line["id"] == venue and line["path"] == path]
+
+    def test_real_venue_addresses_parse_and_send_only_gets(self):
+        # venue, network, the address path and the exact query fundkit's read sends
+        cases = [
+            ("okx", "BEP20", "/api/v5/asset/deposit-address", {"ccy": "USDT"}),
+            ("okx", "TON", "/api/v5/asset/deposit-address", {"ccy": "USDT"}),
+            ("bitget", "TON", "/api/v2/spot/wallet/deposit-address", {"coin": "USDT", "chain": "TON"}),
+            ("bitget", "BEP20", "/api/v2/spot/wallet/deposit-address", {"coin": "USDT", "chain": "BEP20"}),
+            ("gate", "BEP20", "/api/v4/wallet/deposit_address", {"currency": "USDT"}),
+            ("gate", "TON", "/api/v4/wallet/deposit_address", {"currency": "USDT"}),
+            ("kucoin", "BEP20", "/api/v3/deposit-addresses", {"currency": "USDT", "chain": "bsc"}),
+            (
+                "mexc",
+                "BEP20",
+                "/api/v3/capital/deposit/address",
+                {"coin": "USDT", "network": "BNB Smart Chain(BEP20)"},
+            ),
+            ("mexc", "TON", "/api/v3/capital/deposit/address", {"coin": "USDT", "network": "Toncoin(TON)"}),
+        ]
+        host = self.host()
+        for venue, code, path, query in cases:
+            with self.subTest(venue=venue, network=code):
+                if venue == "bitget":
+                    self.set_answer("bitget", path, real_venue_answers.bitget_deposit_address(code))
+                if venue == "mexc":
+                    self.set_answer("mexc", path, real_venue_answers.mexc(code)[path])
+                before = len(self.requests_of(venue, path))
+                body, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": venue, "network": code}, timeout=180
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "verified")
+                self.assertEqual(body["address"], venue_address(venue, code))
+                self.assertEqual(body["memo"]["value"], venue_memo(venue, code))
+                self.assertEqual(body["network"]["venueId"], IDS[venue][code])
+                sent = self.requests_of(venue, path)[before:]
+                self.assertTrue(sent, f"no {path} request")
+                self.assertEqual(
+                    {tuple(sorted(line["query"].items())) for line in sent}, {tuple(sorted(query.items()))}
+                )
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "whitebit", "network": "TON"}
+        )
+        self.assertTrue(is_error)
+        self.assertEqual(body["error"], "CONTRACT_NOT_PUBLISHED")
+        wire = self.wire()
+        self.assertEqual({line["method"] for line in wire}, {"GET"})
+        self.assertEqual([line for line in wire if line["id"] == "whitebit"], [])
+        for venue in ("okx", "bitget", "gate", "kucoin", "mexc"):
+            key = sha256(DOPPLER_CONFIG[f"{venue.upper()}_APIKEY"])
+            signed = [line for line in wire if line["id"] == venue and line["signed"]]
+            self.assertTrue(signed, venue)
+            self.assertTrue(all(line["keyHash"] == key for line in signed), venue)
+        self.assert_no_files_with_secrets()
+
+    def test_real_withdrawals_carry_each_venues_own_chain_id_and_nothing_leaves(self):
+        bsc = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"  # the recorder's Binance BSC address
+        # source, destination, network, withdrawal path, the fields ccxt built (body or query)
+        cases = [
+            (
+                "okx",
+                "binance",
+                "BEP20",
+                "/api/v5/asset/withdrawal",
+                {"ccy": "USDT", "chain": "USDT-BSC", "amt": "25", "fee": "0.02", "toAddr": bsc},
+            ),
+            (
+                "gate",
+                "binance",
+                "BEP20",
+                "/api/v4/withdrawals",
+                {"currency": "USDT", "chain": "BSC", "amount": "25", "address": bsc},
+            ),
+            (
+                "kucoin",
+                "binance",
+                "BEP20",
+                "/api/v3/withdrawals",
+                {"currency": "USDT", "chain": "bsc", "amount": 25, "toAddress": bsc},
+            ),
+            (
+                "mexc",
+                "binance",
+                "BEP20",
+                "/api/v3/capital/withdraw",
+                {"coin": "USDT", "netWork": "BSC", "amount": "25", "address": bsc},
+            ),
+            (
+                "bitget",
+                "okx",
+                "TON",
+                "/api/v2/spot/wallet/withdrawal",
+                {
+                    "coin": "USDT",
+                    "chain": "TON",
+                    "size": "25",
+                    "address": venue_address("okx", "TON"),
+                    "tag": venue_memo("okx", "TON"),
+                },
+            ),
+        ]
+        host = self.host(decisions=["approve"] * len(cases))
+        for source, destination, code, path, fields in cases:
+            with self.subTest(source=source):
+                cards = len(host.cards)
+                posts_before = len(self.posts())
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": code},
+                    timeout=240,
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "ready", body)
+                self.assertEqual(len(self.posts()), posts_before)  # preparing writes nothing
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                )
+                self.assertEqual(len(host.cards), cards + 1, result)
+                posts = [line for line in self.posts()[posts_before:] if line["id"] == source]
+                self.assertEqual([line["path"] for line in posts], [path], result)
+                built = json.loads(posts[0]["body"]) if posts[0]["body"] else posts[0]["query"]
+                for field, value in fields.items():
+                    self.assertEqual(built.get(field), value, (field, built))
+                # The recorder refused the request like a lost connection: never sent, never again.
+                self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
+                again, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]})
+                self.assertTrue(again["duplicate"])
+                self.assertEqual(len([line for line in self.posts() if line["id"] == source]), 1)
+        self.assert_no_files_with_secrets()
+
+    def posts(self) -> list[dict]:
+        return [request for request in self.wire() if request["method"] != "GET"]
+
+    def test_real_bitget_bep20_withdrawal_is_never_built(self):
+        host = self.host()
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "bitget", "to": "okx", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual([reason["code"] for reason in body["reasons"]], ["OUTBOUND_CHAIN_UNVERIFIED"])
+        self.assertEqual(self.posts(), [])

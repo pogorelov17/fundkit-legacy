@@ -6,7 +6,11 @@
 // inherits no other variable. $HOME/recorder-overrides.json, when present, replaces answers by path
 // for the requests after it is written (a venue changing between two reads). Each wire line also
 // records the request's `coin` and `network` query parameters, so a test can show which coin and
-// network a venue was asked for.
+// network a venue was asked for, plus every query parameter (signatures and timestamps dropped) and,
+// for a refused non-GET request, the body or query ccxt built (never sent). $HOME/recorder-venues.json,
+// when present, holds answers per exchange id and path ({"okx": {"/api/v5/...": answer}}), so a venue
+// answers only its own paths; an answer {"__throw": "<ccxt error class>", "message": ...} throws that
+// ccxt error, as an exchange error reply would.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,7 +23,17 @@ const { ccxtEntry, serverEntry } = JSON.parse(
 );
 const ccxt = await import(pathToFileURL(ccxtEntry).href);
 
-const KEY_HEADERS = ['OK-ACCESS-KEY', 'X-BAPI-API-KEY', 'X-MBX-APIKEY'];
+const KEY_HEADERS = [
+  'OK-ACCESS-KEY',
+  'X-BAPI-API-KEY',
+  'X-MBX-APIKEY',
+  'ACCESS-KEY',
+  'KEY',
+  'KC-API-KEY',
+  'X-MEXC-APIKEY',
+];
+// Query parameters that only sign a request; they are not recorded.
+const SIGNING_PARAMS = new Set(['signature', 'timestamp', 'recvWindow']);
 const BINANCE_BSC = '0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60';
 const KEY_CHECK_ANSWERS = {
   '/api/v5/account/config': { code: '0', data: [{ uid: 'UID-REAL-OKX', perm: 'read_only,withdraw' }] },
@@ -112,7 +126,12 @@ const EMPTY_ANSWER = { retCode: 0, retMsg: 'OK', result: { list: [], rows: [] },
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
-ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(url, method = 'GET', headers = {}) {
+ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
+  url,
+  method = 'GET',
+  headers = {},
+  body = undefined,
+) {
   const upper = Object.fromEntries(
     Object.entries(headers ?? {}).map(([name, value]) => [name.toUpperCase(), value]),
   );
@@ -121,15 +140,20 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(url, metho
   const requestPath = parsed.pathname;
   const coin = parsed.searchParams.get('coin');
   const network = parsed.searchParams.get('network');
+  const query = Object.fromEntries(
+    [...parsed.searchParams.entries()].filter(([name]) => !SIGNING_PARAMS.has(name)),
+  );
   const line = {
     id: this.id,
     method,
     path: requestPath,
     coin,
     network,
+    query,
     signed: Boolean(key),
     keyHash: key ? sha256(key) : null,
   };
+  if (method !== 'GET') line.body = typeof body === 'string' && body.length ? body : null;
   fs.appendFileSync(path.join(HOME, 'wire.jsonl'), `${JSON.stringify(line)}\n`);
   if (method !== 'GET') throw new ccxt.NetworkError('recorder: only GET is answered, nothing is sent');
   // Binance's market and currency endpoints expect lists where the other venues expect objects.
@@ -139,8 +163,19 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(url, metho
   } catch {
     // no overrides
   }
-  for (const answers of [overrides, KEY_CHECK_ANSWERS]) {
-    if (Object.hasOwn(answers, requestPath)) return answers[requestPath];
+  let venues = {};
+  try {
+    venues = JSON.parse(fs.readFileSync(path.join(HOME, 'recorder-venues.json'), 'utf8'))[this.id] ?? {};
+  } catch {
+    // no per-venue answers
+  }
+  for (const answers of [overrides, venues, KEY_CHECK_ANSWERS]) {
+    if (!Object.hasOwn(answers, requestPath)) continue;
+    const answer = answers[requestPath];
+    if (answer && typeof answer === 'object' && answer.__throw) {
+      throw new ccxt[answer.__throw](answer.message ?? 'recorder: exchange error');
+    }
+    return answer;
   }
   return this.id === 'binance' ? [] : EMPTY_ANSWER;
 };
