@@ -154,13 +154,18 @@ Without a private secret card tool, do not ask the question: say plainly that th
 cannot take credentials privately in chat (`choiceStep.hostWithoutCard`); where the operator
 has a terminal on that machine, `fundkit session` there is the alternative. If the user already
 has configured `ccxt-mcp` profiles (Step 0 finds them), use those and never push Doppler or
-manual entry on them. The native tools read Binance, Bybit, OKX, Bitget (classic), Gate,
-KuCoin (classic) and MEXC as source and destination ([native tools by venue](references/recipients.md#native-tools-by-venue)).
-Gate as destination needs a session started with `--allow-provisioning gate`, otherwise
-`PROVISIONING_NOT_AUTHORIZED`. WhiteBIT holds before any read: as destination
-`CONTRACT_NOT_PUBLISHED` (the documented flow below uses the operator's pinned contract), as
-source `SOURCE_BALANCE_NOT_VISIBLE` (the manual withdrawal sheet in WhiteBIT's UI, 2.9). Tell
-the user the exact reason; use the manual flows below only if the user asks for them.
+manual entry on them. The native tools serve all eight venues as source and destination
+([native tools by venue](references/recipients.md#native-tools-by-venue)): Binance, Bybit, OKX,
+Bitget (classic), Gate, KuCoin (classic) and MEXC from live reads, WhiteBIT and Gate-as-source
+also from the operator's local [evidence file](references/recipients.md#operator-evidence).
+Gate and WhiteBIT as destination need a session started with `--allow-provisioning` for that
+venue, otherwise `PROVISIONING_NOT_AUTHORIZED`. An answer with `verification` or `readiness`
+`conditional` relies on operator evidence: before the card (or with the address), list every
+`conditions[]` fact with its `source` and `at`, and say it is operator evidence, not an API field.
+Never write, edit or create the evidence file, never pass its facts to a tool, and never ask the
+user to paste them into the chat: the operator updates it outside the chat. A hold that names it
+(`OPERATOR_EVIDENCE_MISSING`, `_STALE`, `_INVALID`, `_UNSAFE`, `_CHANGED`) is reported as is. Tell
+the user the exact reason of every hold; use the manual flows below only if the user asks for them.
 
 ## Hard rules
 

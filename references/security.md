@@ -210,10 +210,16 @@ used for its key rights only.
 - a recipient read (and a provisioning read), and every `withdraw` and `transfer`, runs only
   after a successful key check on this profile in this session, where the venue has a key read
   (`KEY_CHECK_REQUIRED` names the call). A failed key check opens nothing;
-- WhiteBIT has no key read, so its key rights come from the setup record only, and its
-  `withdraw` and `transfer` go to the native form like every other venue's. The route gates
-  still apply: as a source its available amount is not visible through these tools, so an API
-  withdrawal plan from WhiteBIT holds, and the manual sheet in WhiteBIT's UI remains;
+- WhiteBIT has no key read, so its key rights come from the setup record (agent procedures) or the
+  operator's local [evidence file](recipients.md#operator-evidence) (native tools), and its
+  `withdraw` and `transfer` go to the native form like every other venue's. The native route gates
+  still apply: a WhiteBIT-source plan needs the evidence file's key, allowlist, limit and a fresh
+  withdrawable line, and is `conditional`; without them it holds, and the manual sheet in
+  WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that file's `key` line too;
+- MEXC's `apiKeyInfo` read (`GET /api/v3/apiKeyInfo`, the key's own permissions) is forwarded on
+  every role and on a plan profile; the session adds the profile's own `accessKey` to it, replacing
+  any the caller sent, so the answer is always about this key. The key never leaves the session
+  unredacted;
 - the Gate and WhiteBIT address reads that may create an address are forwarded only on a session
   started with `--allow-provisioning gate` (or `whitebit`, or both), in addition to the setup
   record's provisioning line.
@@ -903,9 +909,9 @@ Expect `version: "0.1.3"`, `ccxtVersion: "4.5.84"`, an empty `configProblems`,
 |---|---|---|
 | reads (any profile) | read; more rights are fine, the role keeps the profile to reads | IP allowlist recommended |
 | Bybit deposit address (Scenario 1) | read, main account; profile with `funds` and `dryRun` ([above](#bybit-deposit-profile)) | main-account key (Bybit's own requirement) |
-| recipient read, any venue (Scenario 1, and B in Scenario 2) | read; profile with `funds` and `dryRun` ([venue profiles](#venue-profiles)) | MEXC: `SPOT_WITHDRAW_READ`; Gate and WhiteBIT: provisioning consent |
+| recipient read, any venue (Scenario 1, and B in Scenario 2) | read; profile with `funds` and `dryRun` ([venue profiles](#venue-profiles)) | MEXC: `SPOT_WITHDRAW_READ` (and `SPOT_ACCOUNT_READ` for `apiKeyInfo`); Gate and WhiteBIT: provisioning consent |
 | internal transfer | read + internal transfer; [money-moving registration](#money-moving-registrations) | IP allowlist recommended |
-| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit |
+| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit. Native tools: Bitget `wwow` in `authorities`, MEXC `SPOT_WITHDRAW_WRITE` in `apiKeyInfo`, Gate and WhiteBIT `key.withdraw: true` in the operator's evidence file |
 | Hyperliquid | no key needed | public address only |
 
 Also: `maxTransferValue` and `maxDailyValue` in the profile, `implicitWrites` off, `confirm`

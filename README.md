@@ -62,10 +62,12 @@ fee and memo to the exchange. It works in T3 Code, Claude Code and Codex. The he
 standard library plus the pinned QR decoder `jsqr@1.4.0`) connects exchange accounts for one
 session, from a single Doppler config or from API credentials entered manually in private cards,
 and adds two native tools: a verified deposit address with an inline QR, and an
-exchange-to-exchange transfer confirmed on one bound card. They read Binance, Bybit, OKX,
-Bitget, Gate, KuCoin and MEXC natively on both ends (Gate as destination only in a session
-started with `--allow-provisioning gate`); WhiteBIT holds before any read, with the exact
-reason ([by venue](references/recipients.md#native-tools-by-venue)).
+exchange-to-exchange transfer confirmed on one bound card. They serve all eight venues on both
+ends: Binance, Bybit, OKX, Bitget, Gate, KuCoin and MEXC from live reads, and WhiteBIT (and Gate as
+a source) also from the operator's local evidence file, marked `conditional`
+([operator evidence](references/recipients.md#operator-evidence)). Gate and WhiteBIT as
+destination run only in a session started with `--allow-provisioning` for that venue
+([by venue](references/recipients.md#native-tools-by-venue)).
 
 ## What you ask and what you get
 

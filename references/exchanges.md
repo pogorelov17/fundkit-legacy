@@ -134,7 +134,7 @@ verified**, so withdrawals there are manual only.
 | Gate | `chain=TRX` | `BSC` | `ETH` | `TON` | `memo` | `{}` |
 | OKX | `chain=USDT-TRC20` | `USDT-BSC` | `USDT-ERC20` | `USDT-TON` | `toAddr=<address>:<memo>` | `{"fee":"<exact f>"}` (sent as `fee`; OKX's current reference lists no such parameter, so the server's use of it is unverified). No `rcvrInfo` is sent: entities that require it hold |
 | Bitget | `chain=TRC20` | `BSC`² | `ERC20` | `TON` | `tag` | `{"uta":true}` or `{"uta":false}` per the verified mode; without it ccxt assumes classic on any probe error |
-| WhiteBIT | `network=` the exact string passed: pass `<NET>` from the `"USDT (<NET>)"` key (`TRC20`, `BEP20`, `ERC20`, `TON`) | | | | `memo` | `{}`. The contract comes from the operator's pinned setup evidence ([recipients.md](recipients.md#whitebit)); routes from WhiteBIT still hold because its available amount is not visible ([account mode table](#account-mode-and-available-amount)) |
+| WhiteBIT | `network=` the exact string passed: pass `<NET>` from the `"USDT (<NET>)"` key (`TRC20`, `BEP20`, `ERC20`, `TON`) | | | | `memo` | `{"uniqueId":"fundkit<plan id>"}` on the native plan (ccxt otherwise generates one), sent to the gross `POST /main-account/withdraw`. The contract, entity, key right, allowlist, limit and withdrawable amount come from the operator's [evidence file](recipients.md#operator-evidence) ([WhiteBIT](recipients.md#whitebit)) |
 | MEXC | `netWork=TRX` | `BSC`¹ | `ETH` | `TONCOIN`¹ | `memo` | `{}`; the amount goes out unrounded, so the step must come from a valid live `withdrawIntegerMultiple`; `null` (as in MEXC's reference example) holds that network only ([steps](#amount-steps)) |
 | KuCoin | `chain=trx` | `bsc` | `eth` | `ton` | `memo` | `{}`; `network` is required, without it the default chain is sent |
 
@@ -241,7 +241,7 @@ Account test. Read the mode and the available amount with unified methods and
 | Gate | raw `fetchBalance` (classic or unified) | raw `fetchBalance` | spot / spot |
 | OKX | `fetchAccounts` (raw `acctLv`) | raw `fetchBalance` `type: funding\|trading` | funding / funding |
 | Bitget | raw `fetchBalance` (classic or `uta`) | raw `fetchBalance` | spot / spot (`uta` from the plan) |
-| WhiteBIT | — | none: `fetchBalance` returns no raw `info` on WhiteBIT and the raw read is a POST (verified offline), so the available field is not visible: hold | main / main |
+| WhiteBIT | — | `fetchBalance {"account":"main"}` gives `main_balance` (not `type: main`, which ccxt 4.5.85 strips and then reads the trade account; verified offline), which includes held deposits; the withdrawable amount is the operator's fresh [evidence](recipients.md#operator-evidence) line bounded by main minus the held part: otherwise hold | main / main |
 | MEXC | — | raw `fetchBalance` | spot / spot |
 | KuCoin | `fetchAccounts` (classic or UTA) | raw `fetchBalance` | main / main |
 
@@ -287,7 +287,9 @@ means the operator route in [SKILL.md, 2.7](../SKILL.md#27-reconciliation), conf
 approval; otherwise the step is done manually in the UI. Withdrawals are proved by their own
 `id` in `fetchWithdrawals`. WhiteBIT's withdrawal response is `[]` too, but ccxt generates
 `uniqueId`, sends it and returns it as `id` (verified offline), and ccxt parses a history
-record's `uniqueId` as its `id`.
+record's `uniqueId` as its `id`. The native plan sets its own `uniqueId` (`fundkit<plan id>`),
+and an unknown or sent outcome names the read-only reconciliation
+`fetchWithdrawals ["USDT"] {"uniqueId": …}`.
 
 ## Hyperliquid
 

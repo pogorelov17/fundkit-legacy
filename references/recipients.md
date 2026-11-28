@@ -37,7 +37,7 @@ it for another (Binance.com).
 | Binance | default row of the address list | `apiRestrictions` flags | 0, [Binance fee page](https://www.binance.com/en/fee/cryptoFee): "Binance does not charge deposit fees." | none published (`depositDust` is not described in Binance's reference, only an example value, so it is never the minimum; unreadable holds, and a credit at or below a readable value is contrary evidence): unknown | native; `min` unknown |
 | MEXC | raw funds-gated address list alone, rows matched by the config row's `network` string | `account` proves only that the key signs; key rights and IP allowlist from the setup record (`canWithdraw` is an account flag) | 0, [MEXC Learn, 2026-10-20](https://www.mexc.com/learn/article/mexc-fees-explained-complete-trading-futures-withdrawal-fees-guide/1): "MEXC does not charge to receive crypto deposits" (a venue article, not a fee schedule) | no API field (`depositTips` is free text): unknown | native; `min` unknown |
 | KuCoin (classic) | v3 address list | `user/api-key`: `permission`, `isMaster` | live `depositFeeRate` × amount when it is a decimal and `depositTierFee` is empty; absent (both empty, as on the live read of 2026-11-25), a tier fee (undocumented semantics) or a non-decimal: unknown. KuCoin's fee pages say part of their content is outdated, and no entity-specific deposit-fee statement was found | `depositMinSize`; `null` (KuCoin's unset value) or absent: unknown | address native; `d` hold while the fields are empty; UTA: hold |
-| WhiteBIT | address object for the requested network (may provision, [below](#provisioning-reads)) | none in ccxt 4.5.85 | `required.fixedFee` and `required.flexFee` in the same response | `required.minAmount`; absent: unknown | native with operator setup evidence: the contract is the operator's one-time reading pinned in the setup record, and the [entity line](exchanges.md#entity-lines) must give a jurisdiction outside the EEA and Turkey ([WhiteBIT](#whitebit)); without the pin: hold |
+| WhiteBIT | address object for the requested network (may provision, [below](#provisioning-reads)) | none in ccxt 4.5.85 | `required.fixedFee` (a nonzero `required.flexFee` holds) in the same response | `required.minAmount`, equal to the fee row's `deposit.min_amount` when both exist; absent: unknown | conditional: the native tools read the address, memo, fees and minimum, and take the contract pin and the entity line from the operator's [evidence file](#operator-evidence) (EEA and Turkey hold); without them: hold |
 | Gate | `multichain_addresses` row (may provision, [below](#provisioning-reads)) | `account/detail`: `ip_whitelist`, `key.mode` (no permission fields) | `withdraw_status.deposit`, documented as "Deposit fee" (currency-level; there is no per-chain deposit-fee field) | top-level `min_deposit_amount` counts only when the unfiltered list has exactly one row, for the chosen chain, eligible ([Gate](#gate)); otherwise unknown (a credit below a currency-level value is contrary evidence) | native; `min` unknown unless single-chain |
 
 Network ids for Bitget, KuCoin, Gate and WhiteBIT were also compared with their keyless public
@@ -53,7 +53,7 @@ one route can use all three.
 | Class | When | What |
 |---|---|---|
 | Common setup | once; every API route and every recipient read | one [setup-record](security.md#setup-record) line per registration (registration, alias, exchange, environment, `configPath`, `journal`, role); for every money-moving registration also the interactive-form line |
-| Venue-specific setup | once; only the routes that touch that venue | whitelist entry in the setup record (sources other than Binance and Gate); [entity line](exchanges.md#entity-lines) (Binance, Bybit, OKX sources; WhiteBIT either side); key rights or IP line where no read shows them (key rights: Gate, MEXC, WhiteBIT; IP: MEXC, WhiteBIT); provisioning consent (Gate, WhiteBIT as B); WhiteBIT contract pin |
+| Venue-specific setup | once; only the routes that touch that venue | whitelist entry in the setup record (sources other than Binance and Gate); [entity line](exchanges.md#entity-lines) (Binance, Bybit, OKX sources; WhiteBIT either side, for the native tools in its [evidence file](#operator-evidence)); key rights or IP line where no read shows them (key rights: Gate and WhiteBIT, for the native tools in their evidence files; IP: MEXC, WhiteBIT); provisioning consent (Gate, WhiteBIT as B: `--allow-provisioning`); WhiteBIT contract pin (evidence file) |
 | Per-plan fact | only if the user opts in, for one plan | B's deposit minimum or fee read on B's deposit page ([rule](../SKILL.md#per-plan-human-read-facts)) |
 
 **Route outcomes on the current venue set are not measured.** The eight venues give 56 directed
@@ -64,10 +64,11 @@ rules (not a measured result):
 
 - Every API route uses the common setup and, depending on the venues, venue-specific facts; none
   runs on live fields alone.
-- WhiteBIT as source holds for an API withdrawal whatever the user supplies (its available amount
-  is not visible through these tools). The safer alternative that remains is the
-  [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui) in WhiteBIT's UI,
-  with B's recipient still read natively and B's deposit still matched by hash.
+- WhiteBIT as source is planned only with a fresh withdrawable line in the operator's
+  [evidence file](#operator-evidence) (WhiteBIT's withdrawable-balance endpoint is not in ccxt
+  4.5.85, and `main_balance` includes held deposits). Without it the route holds; the
+  [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui) in WhiteBIT's UI
+  remains, with B's recipient still read natively and B's deposit still matched by hash.
 - Into Binance, MEXC and Gate (multi-chain address response) the minimum is unknown: the plan
   carries the 1 USDT recommendation, not a check. Into KuCoin the deposit fee holds the route
   unless the user supplies it as a per-plan human-read fact.
@@ -93,29 +94,83 @@ pinned ccxt-mcp 0.1.3 / ccxt 4.5.85 for the reads and the withdrawal it builds
 |---|---|---|
 | Binance, Bybit | unchanged ([Binance](#binance), [Bybit](#bybit)) | unchanged |
 | OKX | key check `perm` has `read_only`; `asset/currencies` row for the chain (`ccy` USDT, full `ctAddr`, `canDep`, empty `depQuotaFixed`, else `INBOUND_CAP`); gated `fetchDepositAddress` and raw `asset/deposit-address`: no row for another `ccy`, exactly one `selected` row for the chain, `ctAddr` suffix, one memo field (`tag`/`memo`/`pmtId`/`addrEx.comment`), equal in both reads; `min` `minDep`, `d` 0 | `perm` has `withdraw`; `canWd`, exact `fee`, empty or zero `burningFeeRate`, `minWd`, `maxWd` and the remaining 24 h `wdQuota` (USD, counted as USDT), step from `wdTickSz`; funding `fetchBalance`; `params {"fee": "<f>"}` |
-| Bitget (classic) | account mode: GET `/api/v3/account/settings` answering means a unified account (`ACCOUNT_MODE_UNSUPPORTED`); an exchange error answer means classic, as ccxt itself reads it; a transport error holds (`ACCOUNT_MODE_UNREADABLE`); coin row chain (contract, `rechargeable`, `needTag`); raw `spot/wallet/deposit-address` with the live id (`BEP20`), `coin` USDT, `chain` equal, `tag` present; `min` `minDepositAmount`, `d` 0 | same mode read; BEP20 holds (`OUTBOUND_CHAIN_UNVERIFIED`: ccxt sends `chain=BSC`); `withdrawable`, `extraWithdrawFee` 0, `withdrawFee`, `minWithdrawAmount`, step from `withdrawMinScale` and `withdrawStep`; spot balance; `params {"uta": false}`. The key read's `authorities` are reported, not interpreted |
-| Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance. The key read has no permission fields |
+| Bitget (classic) | account mode: GET `/api/v3/account/settings` answering means a unified account (`ACCOUNT_MODE_UNSUPPORTED`); an exchange error answer means classic, as ccxt itself reads it; a transport error holds (`ACCOUNT_MODE_UNREADABLE`); coin row chain (contract, `rechargeable`, `needTag`); raw `spot/wallet/deposit-address` with the live id (`BEP20`), `coin` USDT, `chain` equal, `tag` present; `min` `minDepositAmount`, `d` 0 | key `authorities` must contain `wwow` (the classic withdrawal permission; a list without it: `SOURCE_KEY_CANNOT_WITHDRAW`, no list: `SOURCE_KEY_RIGHT_UNKNOWN`); same mode read; BEP20 holds (`OUTBOUND_CHAIN_UNVERIFIED`: ccxt sends `chain=BSC`); `withdrawable`, `extraWithdrawFee` 0, `withdrawFee`, `minWithdrawAmount`, step from `withdrawMinScale` and `withdrawStep`; spot balance; `params {"uta": false}` |
+| Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | the key read has no permission fields, so the withdrawal right is the `key` line of the operator's [evidence file](#operator-evidence) (`readiness: conditional`; missing, stale or unsafe: `SOURCE_KEY_RIGHT_UNKNOWN`; `withdraw: false`: `SOURCE_KEY_CANNOT_WITHDRAW`); `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance |
 | KuCoin (classic) | account mode `selfAccountMode` must be `CLASSIC` (`utaPrivateGetAccountMode`); key `permission` has `General`; v3 currency chain (contract, `isDepositEnabled`, `needTag`); v3 address: exactly one row, `chainId`, `currency` USDT, full contract, `expirationDate` 0, `memo` present; `min` `depositMinSize` (`null`: unknown); `d` = `depositFeeRate` × amount only with a decimal rate and an empty `depositTierFee`, else `DEPOSIT_FEE_UNKNOWN` (the live shape of 2026-11-25 has both `null`, so routes into KuCoin hold there; the address is still shown) | mode `CLASSIC`; `permission` has `Withdrawal`; `isWithdrawEnabled`, `withdrawFeeRate` 0, `withdrawalMinFee`, `withdrawalMinSize`, `maxWithdraw`, step from `withdrawPrecision`; main balance |
-| MEXC | config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | the account flag `canWithdraw: false` holds; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`, step `withdrawIntegerMultiple` (`null`: `SOURCE_FIELDS`); spot balance. The key's own rights are not visible |
-| WhiteBIT | holds before credentials or a read: `CONTRACT_NOT_PUBLISHED` (no API publishes the contract; the documented flow uses the operator's pin, which the native tools do not read; the address read could also create an address) | holds before a read: `SOURCE_BALANCE_NOT_VISIBLE` (`main_balance` is not documented as available, no key read); manual sheet in WhiteBIT's UI |
+| MEXC | config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | key right from GET `/api/v3/apiKeyInfo` (`spotPrivateGetApiKeyInfo`): the session adds this profile's own `accessKey`, the answer's `apikey` must be that key (it arrives redacted, `[redacted:apiKey]`), and its `permissions` must contain `SPOT_WITHDRAW_WRITE`; a list without it or the account flag `canWithdraw: false` holds `SOURCE_KEY_CANNOT_WITHDRAW`; a failed, foreign or permission-less answer `SOURCE_KEY_RIGHT_UNKNOWN`; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`, step `withdrawIntegerMultiple` (`null`: `SOURCE_FIELDS`); spot balance |
+| WhiteBIT (conditional) | [evidence file](#operator-evidence) first, before credentials and before the address read: entity `WhiteBIT.com` outside the EEA and Turkey, a fresh `deposit` contract pin for the network equal to the reference contract; public `assets` (`can_deposit`, `networks.deposits`, `is_memo`) and `fee` row `USDT (<NET>)` (`ticker`, `is_depositable`); provisioning read `fetchDepositAddress {network}` (`--allow-provisioning whitebit`): `account.address`, `account.memo` (TON, or `is_memo: true`: required), unified and raw equal; `d` `required.fixedFee` (nonzero `flexFee`: `DEPOSIT_FEE_UNKNOWN`), `required.maxAmount` 0, `min` `required.minAmount` | evidence: entity, a fresh `withdraw` contract pin, `key.withdraw: true`, `addressAllowlist` (on: the recipient, memo and network must be listed), `withdrawLimit` (USDT or `none`), a withdrawable line at most 30 minutes old; `can_withdraw`, `networks.withdraws`, `is_withdrawal` and `is_api_withdrawal`, `withdraw.fixed` (nonzero `flex`: `FEE_NOT_EXACT`), `min_amount`, `max_amount` (0: none), step from `currency_precision`; main balance `fetchBalance {account: main}`; available = min(withdrawable USDT, main − pending deposit, `availableBalanceStable` when its unit is USDT; another unit: `WITHDRAWABLE_CAP_UNIT`); fee model `included` (ccxt sends the gross `/main-account/withdraw`); `params {"uniqueId": "fundkit<plan id>"}`, reconciled read-only by that id |
 
-Where a source's key read shows no withdrawal right either way (Bitget, Gate, MEXC), the plan
-records `withdrawRight: "not shown"` and the venue itself refuses a withdrawal from a key without
-it; a right the read shows as missing (Binance, Bybit, OKX, KuCoin, MEXC's account flag) holds
-`SOURCE_KEY_CANNOT_WITHDRAW`. Every withdrawal fee model on the new venues is `unconfirmed`, so the
-conservative credit subtracts the fee.
+A source's withdrawal right is read on every prepare and again on the plan profile right before the
+withdrawal. Only a right shown as granted authorizes either: a right shown as missing holds
+`SOURCE_KEY_CANNOT_WITHDRAW`, and a right that is not shown (no field, a failed or foreign read, a
+missing or stale evidence line) holds `SOURCE_KEY_RIGHT_UNKNOWN`. Every withdrawal fee model on the
+new venues except WhiteBIT is `unconfirmed`, so the conservative credit subtracts the fee; WhiteBIT's
+is `included` (the fee comes out of the amount).
 
-Offline outcome with the valid fixtures, in one operator session with the three passphrases and
-`--allow-provisioning gate`: `fundkit_deposit_address` verified on all four chains for seven
-venues (28 of 32 venue-chains), WhiteBIT `CONTRACT_NOT_PUBLISHED` on all four; 42 of the 56
-directed pairs `ready`, the 14 WhiteBIT pairs `hold` (`SOURCE_BALANCE_NOT_VISIBLE` or
-`CONTRACT_NOT_PUBLISHED`). In a session started from a card (no provisioning consent), routes into
-Gate hold `PROVISIONING_NOT_AUTHORIZED`.
+**Readiness.** A verified address answer says `verification`, a ready plan `readiness`: `native`
+when every fact is a live venue field, `conditional` when any fact is [operator
+evidence](#operator-evidence) (WhiteBIT on either end; Gate as source). `conditions[]` lists each
+such fact with its source, time, maximum age and digest; the agent shows them before the card, the
+card lists them, and before the withdrawal each must still be in the evidence file unchanged and
+inside its maximum age (`OPERATOR_EVIDENCE_CHANGED`, `OPERATOR_EVIDENCE_STALE`; nothing is sent).
+
+Offline outcome with the valid fixtures, in one operator session with the three passphrases,
+`--allow-provisioning gate,whitebit` and the two evidence files: `fundkit_deposit_address`
+verified on all four chains for all eight venues (32 of 32 venue-chains; WhiteBIT `conditional`,
+the rest `native`); all 56 directed pairs `ready`, 36 `native` and 20 `conditional` (the 14 WhiteBIT
+pairs and the 6 other Gate-source pairs). In a session started from a card (no provisioning
+consent), routes into Gate and WhiteBIT hold `PROVISIONING_NOT_AUTHORIZED`; without the evidence
+files, WhiteBIT routes hold `OPERATOR_EVIDENCE_MISSING` before credentials or a read and Gate
+sources hold `SOURCE_KEY_RIGHT_UNKNOWN`.
 
 Recipient reads (Scenario 1, 8 venues × 4 networks) rely on the profile's registration line, and
 on Gate, MEXC and WhiteBIT also on the key-rights line (MEXC and WhiteBIT also the IP line; Gate
-and WhiteBIT provisioning consent; WhiteBIT the contract pin). Their outcome on the current venue
-set is not measured outside the native tools.
+and WhiteBIT provisioning consent; WhiteBIT the contract pin and the entity line). Their outcome on
+the current venue set is not measured outside the native tools.
+
+## Operator evidence
+
+Facts that no venue API (or no read in ccxt 4.5.85) shows, which the native tools take from a file
+the operator keeps locally: `~/.config/fundkit/evidence/<venue>.json` (`FUNDKIT_CONFIG_DIR`
+moves it). The operator writes it with an editor, outside the chat; no fundkit tool accepts these
+facts as arguments or writes the file, and the agent never writes, edits or creates it. It must be
+a regular file (not a symlink) owned by the operator with mode `600`, in a directory only the
+operator can write; otherwise `OPERATOR_EVIDENCE_UNSAFE`. A missing file is
+`OPERATOR_EVIDENCE_MISSING`, a malformed one `OPERATOR_EVIDENCE_INVALID`. Every fact names where
+the operator read it (`source`) and when, as a UTC timestamp; an older fact than its maximum age is
+`OPERATOR_EVIDENCE_STALE`, a future one invalid. Each fact a plan uses is bound into it by digest.
+
+| Section | Venues | Fields | Max age |
+|---|---|---|---|
+| `entity` | WhiteBIT, both directions | `name` exactly `WhiteBIT.com`, `jurisdiction` ISO 3166-1 alpha-2 outside the EEA (EU, IS, LI, NO) and TR, `source`, `checkedAt` | 90 days |
+| `contracts[]` | WhiteBIT | one per `network` (`TRC20`, `BEP20`, `ERC20`, `TON`) and `direction` (`deposit`, `withdraw`): `contract` (must be the reference contract; the counterparty venue's own API must publish the same one on every route), `explorer` (the https page it was read on, which names the contract), `source`, `pinnedAt` | 90 days |
+| `key` | Gate and WhiteBIT as source | `withdraw` (`true` or `false`, as the venue's API key page shows it), `source`, `checkedAt`; WhiteBIT also `addressAllowlist` (`{"enabled": false}` or `{"enabled": true, "entries": [{"network", "address", "memo"}]}`) and `withdrawLimit` (`{"remaining": "<n>", "unit": "USDT"}` or `{"none": true}`) | 30 days |
+| `withdrawable` | WhiteBIT as source | from POST `/api/v4/main-account/withdrawable-balance` (or the same figures in WhiteBIT's UI): `USDT` (that asset's withdrawable amount), `pendingDeposit` (the held part of the USDT main balance, `pending_deposit_amount`), `availableBalanceStable` `{value, unit}` with the unit exactly as stated, `source`, `readAt` | 30 minutes |
+
+```json
+{
+  "version": 1,
+  "venue": "whitebit",
+  "writtenBy": "<operator>",
+  "entity": { "name": "WhiteBIT.com", "jurisdiction": "<XX>", "source": "<where checked>", "checkedAt": "<UTC>" },
+  "contracts": [
+    { "network": "BEP20", "direction": "deposit", "contract": "0x55d398326f99059fF775485246999027B3197955",
+      "explorer": "https://bscscan.com/token/0x55d398326f99059fF775485246999027B3197955",
+      "source": "WhiteBIT Wallet, USDT, network chain icon", "pinnedAt": "<UTC>" }
+  ],
+  "key": { "withdraw": true, "source": "WhiteBIT API keys page", "checkedAt": "<UTC>",
+           "addressAllowlist": { "enabled": false }, "withdrawLimit": { "none": true } },
+  "withdrawable": { "USDT": "<n>", "pendingDeposit": "<n>", "availableBalanceStable": { "value": "<n>", "unit": "USDT" },
+                    "source": "POST /api/v4/main-account/withdrawable-balance", "readAt": "<UTC>" }
+}
+```
+
+A Gate file holds `version`, `venue: "gate"` and the `key` line only. The withdrawable amount is
+`min(USDT, main balance read now − pendingDeposit, availableBalanceStable)`; a withdrawable `USDT`
+above the main balance read now minus `pendingDeposit` holds `READS_DISAGREE`, and a cap in any
+unit other than `USDT` (for example a stable-coin equivalent) holds `WITHDRAWABLE_CAP_UNIT`:
+fundkit never takes one stable coin for another. The routes that use the file are `conditional`,
+never `native` ([readiness](#native-tools-by-venue)).
 
 USDT only: a request for any other coin (USDC included) is refused, never read with these calls
 ([rule](deposit-minimum.md#scope-policy-versus-support)).
@@ -234,13 +289,15 @@ there the address row is the evidence.
   on a chain without memos (verified offline on Binance).
 - **Venues that add the field only when the currency needs it**: OKX (`tag`, `memo`, `pmtId` or
   `addrEx`), WhiteBIT (its reference: "Memo if currency requires memo"), MEXC (`memo`). A missing
-  field means none when the published flag is false. It holds when the flag is true, and on a
-  MEXC TON row, which has no flag.
+  field means none when the published flag is false. It holds when the flag is true, on a
+  MEXC TON row, which has no flag, and on a WhiteBIT TON address.
 - **MEXC `memo: null`.** MEXC's reference and ccxt's parser comment show address rows with
   `"memo": null`. On MEXC TRC20, BEP20 and ERC20, chains without memos, that `null` means none.
-  This exception covers only those three MEXC chains. A MEXC TON row with `memo: null` holds. WhiteBIT's live `USDT.is_memo` was `false` on 2026-11-25, so a
-  WhiteBIT TON address without `memo` is a no-memo address (verified offline: the only stop on
-  that route is the contract).
+  This exception covers only those three MEXC chains. A MEXC TON row with `memo: null` holds.
+- **WhiteBIT TON.** WhiteBIT's `USDT.is_memo` is one flag for every USDT network (live `false` on
+  2026-11-25), so it cannot show that a TON deposit needs none. TON deposits to a shared exchange
+  address need a memo, so a WhiteBIT TON address without `memo` holds `MEMO_REQUIRED_MISSING`
+  (fail closed), and a memo WhiteBIT returns is kept exactly.
 - On every other venue and chain: `null`, a non-string or a whitespace-only memo holds. A memo required by the
   flag but empty holds. Any nonempty memo is preserved exactly, leading zeros included, also
   where the flag says none is needed (live Bitget TON shows `needTag: false`).
@@ -391,31 +448,48 @@ and a new plan or sheet (verified offline).
 
 ## WhiteBIT
 
+Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
+[operator evidence](#operator-evidence).
+
 | Step | Call | Check |
 |---|---|---|
-| network data | `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetFee"}` and `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetAssets"}` | fee: `"USDT (<NET>)"` with `is_depositable`, `is_api_depositable`, `is_withdrawal`, `is_api_withdrawal`, `withdraw.min_amount`, `withdraw.fixed`, `withdraw.flex`; assets: `USDT.currency_precision`, `limits.deposit.<NET>.min`, `is_memo`; **no contract** in either |
-| recipient read | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchDepositAddress","args":["USDT"],"params":{"network":"<NET>"},"includeInfo":true}` | only with `provisioning: allowed` ([above](#provisioning-reads)); sends a signed `POST /api/v4/main-account/address` with `ticker` and `network`; `info.account.address`, `info.account.memo`, `info.required.minAmount`, `fixedFee`, `flexFee` |
+| network data | `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetFee"}` and `call_implicit_get {"exchange":"whitebit","method":"v4PublicGetAssets"}` | fee: `"USDT (<NET>)"` with `ticker`, `is_depositable`, `is_withdrawal`, `is_api_withdrawal`, `withdraw.min_amount`, `withdraw.max_amount`, `withdraw.fixed`, `withdraw.flex`, `deposit.min_amount`; assets: `USDT.can_deposit`, `can_withdraw`, `networks.deposits`, `networks.withdraws`, `currency_precision`, `is_memo`; **no contract** in either |
+| recipient read | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchDepositAddress","args":["USDT"],"params":{"network":"<NET>"},"includeInfo":true}` | only with provisioning consent ([above](#provisioning-reads)) and after the evidence checks; sends a signed `POST /api/v4/main-account/address` with `ticker` and `network` (verified offline with the pinned ccxt); `info.account.address`, `info.account.memo`, `info.required.minAmount`, `maxAmount`, `fixedFee`, `flexFee` |
+| source balance | `call_read_method {"exchange":"whitebit","account":"<alias>","method":"fetchBalance","params":{"account":"main"}}` | signed `POST /api/v4/main-account/balance`; `main_balance`. Not `type: main`: ccxt 4.5.85 strips `type` and then reads `/trade-account/balance` (verified offline) |
+| withdrawal | `withdraw` with `network: "<NET>"`, `tag` = memo, `params {"uniqueId":"fundkit<plan id>"}` | ccxt sends the gross `POST /api/v4/main-account/withdraw` (WhiteBIT: "If you want fee to be added to the specified amount, you need to use" `/withdraw-pay`, which ccxt does not call), so the fee comes out of the amount. The response is `[]`; WhiteBIT says to check the request by `uniqueId` in the history, which `fetchWithdrawals ["USDT"] {"uniqueId": …}` reads |
 
 - WhiteBIT signs every private read as a POST, and `call_implicit_get` refuses POST endpoints. So
-  the gated normalized read is the source. The response does not name a chain. The request's
-  `network` is the only chain evidence, and the address format cannot replace it: an EVM address
-  looks the same on BSC and Ethereum.
-- **Contract: operator setup evidence.** No WhiteBIT API (assets, fee, address) publishes a
-  token contract or an explorer mapping. WhiteBIT's help centre says that the network on the
-  deposit page links to the explorer, where the token contract is shown. The operator reads it
-  there once per network and pins it in the [setup record](security.md#setup-record)
-  (`WhiteBIT contract <NET>: <contract>, pinned <UTC>`). The agent compares that pin with the
-  reference contract. Every plan or sheet that uses it says "operator setup evidence, not an
-  API field". Without a pin, or with a pin that differs from the reference: hold.
+  the gated normalized reads are the source. The address response does not name a chain: the
+  request's `network` is the only chain evidence, and the address format cannot replace it (an EVM
+  address looks the same on BSC and Ethereum).
+- **Contract: operator evidence.** No WhiteBIT API (assets, fee, address) publishes a token contract
+  or an explorer mapping. WhiteBIT's help centre (article 16546110583965) says the network's chain
+  icon on the Wallet page links to the explorer, where the token contract is shown. The operator
+  reads it there per network and direction and pins it in the [evidence file](#operator-evidence)
+  (and, for the agent procedures, the [setup record](security.md#setup-record)). It must equal the
+  reference contract; the counterparty venue's own API read must show the same contract on every
+  route (each adapter checks its own). Every plan, address answer and sheet that uses it says
+  "operator evidence, not an API field".
 - **Entity.** WhiteBIT's compliance page says EEA accounts cannot deposit or withdraw USDT, and
-  EEA and Turkey deposits can be frozen for the travel rule. The setup record's
-  [entity line](exchanges.md#entity-lines) must name `WhiteBIT.com` with a jurisdiction
-  outside the EEA and Turkey; otherwise hold (verified offline with Poland, France, Norway).
-- No key-metadata read exists in ccxt 4.5.85, so the key's scope comes from the operator's setup
-  record. Which account the alias is follows from the operator's mapping, as on every venue.
-- `required.minAmount` is `min`. `fixedFee` plus the `flexFee` percentage (bounded by its
-  `minFee` and `maxFee`) is `d`. WhiteBIT says a deposit below the minimum is recorded as
-  uncredited and canceled after 7 days if it stays below. If `required` is missing, hold.
+  EEA and Turkey deposits can be frozen for the travel rule. The entity line must name
+  `WhiteBIT.com` with a jurisdiction outside the EEA and Turkey; otherwise hold, in both
+  directions (verified offline with Poland, Norway, Turkey and Germany).
+- **Key, allowlist, limit.** No key-metadata read exists in ccxt 4.5.85, so the key's withdrawal
+  right, its address allowlist and its withdrawal limit come from the evidence file; any of them
+  missing or stale holds. Which account the alias is follows from the operator's mapping, as on
+  every venue.
+- **Withdrawable amount.** `main_balance` includes deposits that are still held back (WhiteBIT
+  changelog, 2026-09-30: `pending_deposit_amount` is "the part of `main_balance` that is still held
+  back"), and POST `/api/v4/main-account/withdrawable-balance` (USDT plus the account-wide
+  `availableBalanceStable`) is not in ccxt 4.5.85. So the available amount is the operator's fresh
+  withdrawable line, bounded by the main balance read now minus the held part and by the cap.
+- **Memo.** WhiteBIT adds `memo` only when the currency needs one ("Memo if currency requires
+  memo"). A TON deposit needs one, so a TON address without a memo holds, as does any chain while
+  `is_memo` is true. A memo is kept exactly, leading zeros included.
+- `required.minAmount` is `min`; WhiteBIT says a deposit below the minimum is recorded as
+  uncredited and canceled after 7 days if it stays below. `required.fixedFee` is `d`; a nonzero
+  `flexFee` holds (`DEPOSIT_FEE_UNKNOWN`), and so does a nonzero `maxAmount` (`INBOUND_CAP`). If
+  `required` is missing, hold.
 
 ## MEXC
 
