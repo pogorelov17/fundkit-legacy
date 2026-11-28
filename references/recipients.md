@@ -117,7 +117,11 @@ read finds no address, the operator creates one once in the exchange app, and th
      `chain`) are asked for one chain. Any row for another chain is a wrong row: hold.
 
    Where a gated normalized read is also made, its address, memo and chain must equal the raw
-   row. On Bitget and MEXC the raw endpoint is itself funds-gated and is used alone, because
+   row. A row's asset field is compared with USDT only as the venue documents it: Bybit `coin`
+   ("Coin"), OKX `ccy` ("Currency"), Bitget `coin` ("Token name") and MEXC `coin` (USDT on every
+   network in its example) name the asset. KuCoin's v3 reference lists `currency` without a
+   description; it stays compared, as before. Binance's raw `coin` is the address space and is
+   not compared ([Binance](#binance)). Gate and WhiteBIT address rows carry no asset field. On Bitget and MEXC the raw endpoint is itself funds-gated and is used alone, because
    ccxt's normalized read sends or parses the wrong network id there.
 4. **Address check** ([below](#address-checks)) and [memo check](#memo-absent-versus-empty).
 5. **Show** the address and the memo (or `none`) each in its own code block, copied
@@ -236,8 +240,19 @@ a read is not documented.
   Binance publishes no deposit memo flag (`withdrawTag` is about withdrawals from Binance), so
   the address row is the evidence ("no published flag").
 - Rows with `isDefault: 0` are older addresses of the account and are not eligible. Two rows
-  with `isDefault: 1`: hold. Binance's docs say the list's `coin` can name the address space
-  (`ETH` for EVM), so do not compare it.
+  with `isDefault: 1`: hold.
+- **The raw `coin` is the address space, not the asset.** Binance's
+  [capital reference](https://developers.binance.com/docs/wallet/capital) says of the list:
+  "coin here means network address space, ETH for all EVM-like network", and of
+  `GET /sapi/v1/capital/deposit/address`: "`coin` refers to the parent network address format
+  that the address is using". A USDT row can therefore say `TRX` (TRC20), `ETH` (BEP20 and
+  ERC20: one shared EVM address) or `TONMAIN` (TON). Neither read's `coin` is compared with
+  USDT, and it is never mapped to a chain. USDT rests on the `networkList` row of the USDT
+  currency read (`coin: "USDT"`, the reference contract, `depositEnable: true`) and the
+  `coin=USDT` requests; the chain rests on the `network=<id>` requests and the gated unified
+  `network`; ownership on the account's own `isDefault: 1` row, with the same `address` and
+  `tag` in both reads. (A fundkit revision before this rule compared the list's `coin` and held
+  `WRONG_COIN` on all four chains of a live Binance account.)
 - An explorer `url` for another chain changes the unified `network` (an `etherscan.io` URL
   gave `ERC20` for a `BEP20` request, verified offline): hold.
 - **Minimum.** ccxt 4.5.85 maps `depositDust` to the deposit minimum. Binance's reference shows
