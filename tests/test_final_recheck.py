@@ -29,6 +29,7 @@ from tests.venue_fixtures import (
     WHITEBIT_FEES,
     kucoin_currency_key,
     mexc_key_info,
+    whitebit_address_key,
 )
 
 MEXC_ACCOUNT = params_key("call_implicit_get", "spotPrivateGetAccount")
@@ -454,5 +455,200 @@ class SharedRecheckAllVenuesTests(FinalRecheckCase):
                     when="after the approval",
                     cards=1,
                     inner="DEPOSIT_DISABLED",
+                )
+        self.assertEqual(self.dispatches(), [])
+
+
+GATE_STATUS = params_key("call_implicit_get", "privateWalletGetWithdrawStatus", {"currency": "USDT"})
+
+
+def drop(row: dict, field: str) -> None:
+    row.pop(field)
+
+
+def destination_for(source: str) -> str:
+    return "okx" if source == "binance" else "binance"
+
+
+# A withdrawal limit or fee rate the venue's answer no longer carries is not "no limit" or "no fee":
+# only the value each venue documents for none qualifies (OKX `burningFeeRate` "" in its example,
+# KuCoin `maxWithdraw` null in every example). Each case: the source, how its answer changes, the hold.
+SOURCE_FIELDS_ABSENT = {
+    "Binance withdrawMax missing": (
+        "binance",
+        lambda f: drop(network_row("binance", f, "BEP20"), "withdrawMax"),
+    ),
+    "Bybit remainAmount missing": ("bybit", lambda f: drop(f[fee_key()]["info"], "remainAmount")),
+    "Bybit withdrawPercentageFee missing": (
+        "bybit",
+        lambda f: drop(network_row("bybit", f, "BEP20"), "withdrawPercentageFee"),
+    ),
+    "OKX maxWd missing": ("okx", lambda f: drop(okx_row(f), "maxWd")),
+    "OKX maxWd empty": ("okx", lambda f: okx_row(f).update(maxWd="")),
+    "OKX maxWd null": ("okx", lambda f: okx_row(f).update(maxWd=None)),
+    "OKX burningFeeRate missing": ("okx", lambda f: drop(okx_row(f), "burningFeeRate")),
+    "OKX burningFeeRate null": ("okx", lambda f: okx_row(f).update(burningFeeRate=None)),
+    "KuCoin maxWithdraw missing": ("kucoin", lambda f: drop(kucoin_row(f), "maxWithdraw")),
+    "KuCoin withdrawFeeRate missing": ("kucoin", lambda f: drop(kucoin_row(f), "withdrawFeeRate")),
+    "MEXC withdrawMax missing": ("mexc", lambda f: drop(network_row("mexc", f, "BEP20"), "withdrawMax")),
+    "Gate withdraw_eachtime_limit missing": (
+        "gate",
+        lambda f: drop(f[GATE_STATUS][0], "withdraw_eachtime_limit"),
+    ),
+    "Gate withdraw_day_limit_remain missing": (
+        "gate",
+        lambda f: drop(f[GATE_STATUS][0], "withdraw_day_limit_remain"),
+    ),
+    "WhiteBIT withdraw.max_amount missing": (
+        "whitebit",
+        lambda f: drop(network_row("whitebit", f, "BEP20")["withdraw"], "max_amount"),
+    ),
+}
+
+
+class SourceLimitPresenceTests(FinalRecheckCase):
+    """A3: a dropped withdrawal maximum or fee rate holds at prepare and, while the card is open, sends
+    nothing; the documented values for none still plan."""
+
+    def test_absent_limit_or_fee_rate_holds_the_prepare(self):
+        for name, (source, change) in SOURCE_FIELDS_ABSENT.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue(source, change)
+                self.fresh_host()
+                plan = self.prepare(source, destination_for(source), network="BEP20")
+                self.assertEqual(plan.get("status"), "hold", plan)
+                self.assertEqual(self.hold_codes(plan), ["SOURCE_FIELDS"], plan)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_limit_or_fee_rate_dropped_while_the_card_is_open_sends_nothing(self):
+        for name, (source, change) in SOURCE_FIELDS_ABSENT.items():
+            with self.subTest(case=name):
+                self.reset()
+                result, host = self.confirm_changing(
+                    source,
+                    destination_for(source),
+                    lambda source=source, change=change: self.set_venue(source, change),
+                )
+                self.assert_not_sent(
+                    result,
+                    host,
+                    reason="SOURCE_RECHECK_FAILED",
+                    when="after the approval",
+                    cards=1,
+                    inner="SOURCE_FIELDS",
+                )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_documented_none_values_still_plan(self):
+        for name, (source, change) in {
+            "OKX burningFeeRate empty (OKX's example)": (
+                "okx",
+                lambda f: okx_row(f).update(burningFeeRate=""),
+            ),
+            "OKX burningFeeRate 0": ("okx", lambda f: okx_row(f).update(burningFeeRate="0")),
+            "KuCoin maxWithdraw null (KuCoin's example)": (
+                "kucoin",
+                lambda f: kucoin_row(f).update(maxWithdraw=None),
+            ),
+        }.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue(source, change)
+                self.fresh_host()
+                self.assertEqual(self.prepare(source, "binance", network="BEP20").get("status"), "ready")
+
+
+class SourceKeyBeforeTheCardTests(FinalRecheckCase):
+    """S1: a key check that fails to read before the card is a source read like any other: the same
+    definite not-sent (SOURCE_RECHECK_FAILED, before the card) with no card, a consistent retry and a
+    broker that keeps working. A key the read shows unable to withdraw keeps its own code, as before."""
+
+    def test_key_read_failure_before_the_card_shows_no_card(self):
+        cases = {
+            "key check rate limited": (
+                {MEXC_ACCOUNT: {"__error": dict(RATE_LIMITED)}},
+                ("SOURCE_RECHECK_FAILED", "RATE_LIMITED"),
+            ),
+            "key check network error": (
+                {MEXC_ACCOUNT: {"__error": {"code": "NETWORK_ERROR", "message": "reset"}}},
+                ("SOURCE_RECHECK_FAILED", "NETWORK_ERROR"),
+            ),
+            "apiKeyInfo FROZEN (shown, not a failed read)": (
+                {MEXC_KEY_INFO: mexc_key_info(status="FROZEN")},
+                ("SOURCE_KEY_CANNOT_WITHDRAW", "no withdrawal right"),
+            ),
+        }
+        for name, (answers, (reason, inner)) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                host, body = self.prepared("mexc", "okx", ["approve"])
+                self.set_venue("mexc", lambda f, answers=answers: f.update(answers))
+                result = self.confirm(host, body["planId"])
+                self.assertEqual(len(host.cards), 0, result)
+                self.assertEqual((result["status"], result.get("reason")), ("not-sent", reason), result)
+                self.assertIn(inner, result.get("detail", ""), result)
+                self.assertFalse(result["sent"], result)
+                if reason == "SOURCE_RECHECK_FAILED":
+                    self.assertEqual(result.get("when"), "before the card", result)
+                again, is_error, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=120
+                )
+                self.assertFalse(is_error, again)
+                self.assertTrue(again.get("duplicate"), again)
+                self.assertEqual(again["reason"], reason, again)
+                self.assertEqual(len(host.cards), 0, again)
+                self.reset()
+                ready, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": "mexc", "to": "okx", "amount": AMOUNT, "network": "BEP20"},
+                    timeout=120,
+                )
+                self.assertEqual(ready.get("status"), "ready", ready)
+        self.assertEqual(self.dispatches(), [])
+
+
+# A destination deposit cap the answer no longer carries is not "no cap" (KuCoin documents null).
+DESTINATION_CAP_ABSENT = {
+    "KuCoin maxDeposit missing": ("kucoin", lambda f: drop(kucoin_row(f), "maxDeposit")),
+    "WhiteBIT required.maxAmount missing": (
+        "whitebit",
+        lambda f: drop(f[whitebit_address_key("BEP20")]["info"]["required"], "maxAmount"),
+    ),
+}
+
+
+class DestinationCapPresenceTests(FinalRecheckCase):
+    """A4 / S3: a per-deposit cap field that disappears holds the prepare and, while the card is open,
+    sends nothing. (A per-deposit cap bounds a transfer's credit, not the address itself, so the address
+    tool does not read it.)"""
+
+    def test_absent_cap_holds_the_prepare(self):
+        for name, (destination, change) in DESTINATION_CAP_ABSENT.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.set_venue(destination, change)
+                self.fresh_host()
+                plan = self.prepare("okx", destination, network="BEP20")
+                self.assertEqual(plan.get("status"), "hold", plan)
+                self.assertEqual(self.hold_codes(plan), ["DESTINATION_FIELD_UNREADABLE"], plan)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_cap_dropped_while_the_card_is_open_sends_nothing(self):
+        for name, (destination, change) in DESTINATION_CAP_ABSENT.items():
+            with self.subTest(case=name):
+                self.reset()
+                result, host = self.confirm_changing(
+                    "okx",
+                    destination,
+                    lambda destination=destination, change=change: self.set_venue(destination, change),
+                )
+                self.assert_not_sent(
+                    result,
+                    host,
+                    reason="DESTINATION_RECHECK_FAILED",
+                    when="after the approval",
+                    cards=1,
+                    inner="DESTINATION_FIELD_UNREADABLE",
                 )
         self.assertEqual(self.dispatches(), [])

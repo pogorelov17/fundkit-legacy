@@ -1354,6 +1354,97 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                     self.assertEqual(fresh.get("status"), "ready", fresh)
         self.assertEqual(self.posts(), [])
 
+    def test_real_dropped_limits_while_the_card_is_open_send_nothing(self):
+        """A withdrawal maximum, fee rate or deposit cap the venue's answer stops carrying is not "none":
+        on the real parser, dropped while the card is open, nothing is sent (on d073c01 the withdrawal POST
+        was built)."""
+        okx_no_max = self.okx_currencies()
+        okx_no_rate = self.okx_currencies()
+        for row in okx_no_max["data"]:
+            if row["chain"] == "USDT-BSC":
+                row.pop("maxWd")
+        for row in okx_no_rate["data"]:
+            if row["chain"] == "USDT-BSC":
+                row.pop("burningFeeRate")
+        kucoin_currency = real_venue_answers.kucoin()["/api/v3/currencies/USDT"]
+        for chain in kucoin_currency["data"]["chains"]:
+            chain.pop("maxDeposit", None)
+        cases = {
+            "OKX maxWd dropped": (
+                "okx",
+                "binance",
+                ("okx", "/api/v5/asset/currencies", okx_no_max),
+                "SOURCE_RECHECK_FAILED",
+            ),
+            "OKX burningFeeRate dropped": (
+                "okx",
+                "binance",
+                ("okx", "/api/v5/asset/currencies", okx_no_rate),
+                "SOURCE_RECHECK_FAILED",
+            ),
+            "KuCoin maxDeposit dropped": (
+                "okx",
+                "kucoin",
+                ("kucoin", "/api/v3/currencies/USDT", kucoin_currency),
+                "DESTINATION_RECHECK_FAILED",
+            ),
+        }
+
+        def changing(venue, path, answer):
+            def while_open(_params):
+                self.set_answer(venue, path, answer)
+                return "approve"
+
+            return while_open
+
+        host = self.host(decisions=[changing(*change) for _, _, change, _ in cases.values()])
+        for name, (source, destination, _, reason) in cases.items():
+            with self.subTest(case=name):
+                self.restore_answers()
+                cards = len(host.cards)
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                self.assertEqual(body.get("status"), "ready", body)
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                )
+                self.assertEqual((result["status"], result["reason"]), ("not-sent", reason), result)
+                self.assertEqual(result["when"], "after the approval", result)
+                inner = (
+                    "SOURCE_FIELDS" if reason == "SOURCE_RECHECK_FAILED" else "DESTINATION_FIELD_UNREADABLE"
+                )
+                self.assertIn(f"{inner}: ", result["detail"], result)
+                self.assertEqual(len(host.cards) - cards, 1)
+        self.assertEqual(self.posts(), [])
+
+    def test_real_key_check_failure_before_the_card_is_a_source_recheck_failure(self):
+        """The MEXC key check rate-limited between the prepare and the confirm: SOURCE_RECHECK_FAILED
+        before the card, no card, no POST, the same answer again, and the next prepare is ready."""
+        rate_limited = {"__throw": "RateLimitExceeded", "message": "mexc 429 Too Many Requests"}
+        host = self.host(decisions=[])
+        route = {"from": "mexc", "to": "okx", "amount": "25", "network": "BEP20"}
+        self.restore_answers()
+        body, _, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+        self.assertEqual(body.get("status"), "ready", body)
+        self.set_answer("mexc", "/api/v3/account", rate_limited)
+        result, is_error, _ = host.tool_full(
+            "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+        )
+        self.assertFalse(is_error, result)
+        self.assertEqual((result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result)
+        self.assertEqual(result["when"], "before the card", result)
+        self.assertTrue(result["detail"].startswith("RATE_LIMITED"), result)
+        again, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        self.assertEqual((again["status"], again.get("duplicate")), ("not-sent", True), again)
+        self.assertEqual(host.cards, [])
+        self.restore_answers()
+        fresh, _, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+        self.assertEqual(fresh.get("status"), "ready", fresh)
+        self.assertEqual(self.posts(), [])
+
     def test_real_changes_while_the_card_is_open_send_nothing(self):
         mexc_frozen = {**real_venue_answers.mexc()["/api/v3/apiKeyInfo"], "status": "FROZEN"}
         mexc_account = {**real_venue_answers.mexc()["/api/v3/account"], "canDeposit": False}
