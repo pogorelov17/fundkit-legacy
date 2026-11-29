@@ -25,6 +25,7 @@ import socket
 import subprocess
 from pathlib import Path
 
+from tests.native_support import BINANCE_BSC, BINANCE_TON, BINANCE_TON_MEMO, BINANCE_TRX
 from tests.support import DOPPLER_CONFIG, FUNDKIT, NODE, synthetic
 from tests.test_venues import AMOUNT, VenueTestCase
 from tests.venue_fixtures import (
@@ -32,11 +33,13 @@ from tests.venue_fixtures import (
     WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     WHITEBIT_MAIN,
     WHITEBIT_WITHDRAWABLE,
+    address,
     doppler_fingerprint,
     evidence_file,
     gate_evidence,
     key_fingerprint,
     legacy_evidence,
+    memo,
     whitebit_account,
     whitebit_evidence,
     whitebit_main,
@@ -471,6 +474,33 @@ class ScenarioMatrixTests(BindingTestCase):
         scenarios["imported; WhiteBIT withdrawable read unavailable"] = self.matrix()
         self.set_venue("whitebit", lambda f: f.update({WHITEBIT_WITHDRAWABLE: whitebit_withdrawable()}))
 
+        # WhiteBIT's account allowlist on (a one-time setting): every destination's addresses listed
+        # once, or none of them.
+        entries = [
+            {
+                "network": code,
+                "address": address(venue, code),
+                **({"memo": memo(venue, code)} if memo(venue, code) else {}),
+            }
+            for venue in VENUES
+            if venue not in ("whitebit", "binance")
+            for code in ("TRC20", "BEP20", "ERC20", "TON")
+        ] + [
+            {"network": "BEP20", "address": BINANCE_BSC},
+            {"network": "ERC20", "address": BINANCE_BSC},
+            {"network": "TRC20", "address": BINANCE_TRX},
+            {"network": "TON", "address": BINANCE_TON, "memo": BINANCE_TON_MEMO},
+        ]
+        self.set_evidence(
+            "whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": entries})
+        )
+        scenarios["imported; WhiteBIT allowlist on, every destination listed"] = self.matrix()
+        self.set_evidence(
+            "whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": []})
+        )
+        scenarios["imported; WhiteBIT allowlist on, nothing listed"] = self.matrix()
+        self.set_evidence("whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": False}))
+
         self.doppler.config["WHITEBIT_APIKEY"] = synthetic("whitebit-account-b")
         self.doppler.config["GATE_APIKEY"] = synthetic("gate-account-b")
         scenarios["account B keys with account A's evidence"] = self.matrix()
@@ -497,6 +527,18 @@ class ScenarioMatrixTests(BindingTestCase):
                 "manual": 0,
                 "held": 7,
             },
+            "imported; WhiteBIT allowlist on, every destination listed": {
+                "ready": 36,
+                "conditional": 20,
+                "manual": 0,
+                "held": 0,
+            },
+            "imported; WhiteBIT allowlist on, nothing listed": {
+                "ready": 36,
+                "conditional": 13,
+                "manual": 0,
+                "held": 7,
+            },
             "account B keys with account A's evidence": {
                 "ready": 36,
                 "conditional": 0,
@@ -514,6 +556,7 @@ class ScenarioMatrixTests(BindingTestCase):
         for name, code in {
             "imported; WhiteBIT USDT fully held back": "INSUFFICIENT_BALANCE",
             "imported; WhiteBIT withdrawable read unavailable": "WITHDRAWABLE_UNREADABLE",
+            "imported; WhiteBIT allowlist on, nothing listed": "RECIPIENT_NOT_ALLOWLISTED",
         }.items():
             held = {k for k, r in scenarios[name].items() if r["outcome"] == "held"}
             self.assertEqual(held, whitebit_sources, name)

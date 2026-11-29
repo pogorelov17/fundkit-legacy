@@ -213,8 +213,8 @@ used for its key rights only.
 - WhiteBIT has no key read, so its key rights come from the setup record (agent procedures) or the
   operator's local [evidence file](recipients.md#operator-evidence) (native tools), and its
   `withdraw` and `transfer` go to the native form like every other venue's. The native route gates
-  still apply: a WhiteBIT-source plan needs the evidence file's key line (its withdrawal right, a
-  one-time enrollment fact) and is `conditional`; its withdrawable USDT is read live by the session's
+  still apply: a WhiteBIT-source plan needs the evidence file's key line (its withdrawal right and
+  the account's allowlist setting, one-time enrollment facts) and is `conditional`; its withdrawable USDT is read live by the session's
   typed reads (`fundkit_typed_read`: two fixed signed WhiteBIT reads, forwarded only on a source
   profile and its plan profile, signed inside the profile process on the account's own ccxt
   instance; [withdrawable USDT](recipients.md#withdrawable-usdt)). Without the key line it holds, and

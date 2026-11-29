@@ -53,6 +53,7 @@ from tests.venue_fixtures import (
     okx_address_row,
     okx_gated,
     whitebit_address_key,
+    whitebit_allowlist_entry,
     whitebit_evidence,
     whitebit_main,
     write_evidence,
@@ -1106,11 +1107,16 @@ class WhiteBitRouteTests(VenueTestCase):
         )
         facts = {item["fact"] for item in body["conditions"]}
         # One-time enrollment facts only; the amount is read live.
-        self.assertEqual(facts, {"entity", "contract BEP20 withdraw", "key withdrawal right"})
+        self.assertEqual(facts, {"entity", "contract BEP20 withdraw", "key withdrawal right", "allowlist"})
         self.assertEqual(body["operatorInputs"]["perTransfer"], [])
         self.assertEqual(
             sorted(body["operatorInputs"]["enrollment"]),
-            ["WhiteBIT contract BEP20 withdraw", "WhiteBIT entity", "WhiteBIT key withdrawal right"],
+            [
+                "WhiteBIT allowlist",
+                "WhiteBIT contract BEP20 withdraw",
+                "WhiteBIT entity",
+                "WhiteBIT key withdrawal right",
+            ],
         )
         stored = json.loads((self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text())
         self.assertEqual(stored["sourceFacts"]["withdrawable"]["mainBalance"], "812.44")
@@ -1162,6 +1168,43 @@ class WhiteBitRouteTests(VenueTestCase):
             "stale key line": (
                 "SOURCE_KEY_RIGHT_UNKNOWN",
                 evidence(lambda d: d["key"].update(checkedAt="2026-01-01T00:00:00Z")),
+            ),
+            # WhiteBIT's account allowlist (one-time setting): unknown, or on without B's address.
+            "allowlist unknown": ("ALLOWLIST_UNKNOWN", evidence(lambda d: d["key"].pop("addressAllowlist"))),
+            "allowlist enabled not a boolean": (
+                "ALLOWLIST_UNKNOWN",
+                evidence(lambda d: d["key"].update(addressAllowlist={"enabled": "yes"})),
+            ),
+            "allowlist on without the recipient": (
+                "RECIPIENT_NOT_ALLOWLISTED",
+                evidence(lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": []})),
+            ),
+            "allowlist on, recipient listed on another network": (
+                "RECIPIENT_NOT_ALLOWLISTED",
+                evidence(
+                    lambda d: d["key"].update(
+                        addressAllowlist={
+                            "enabled": True,
+                            "entries": [{**whitebit_allowlist_entry("okx", "BEP20"), "network": "ERC20"}],
+                        }
+                    )
+                ),
+            ),
+            "allowlist on, address differs in letter case": (
+                "RECIPIENT_NOT_ALLOWLISTED",
+                evidence(
+                    lambda d: d["key"].update(
+                        addressAllowlist={
+                            "enabled": True,
+                            "entries": [
+                                {
+                                    **whitebit_allowlist_entry("okx", "BEP20"),
+                                    "address": address("okx", "BEP20").upper().replace("0X", "0x"),
+                                }
+                            ],
+                        }
+                    )
+                ),
             ),
             # The withdrawable USDT, read live (typed reads), never typed by the operator.
             "assets.USDT too small": (
@@ -1350,14 +1393,39 @@ class WhiteBitRouteTests(VenueTestCase):
         self.assertEqual([r["code"] for r in short["reasons"]], ["INSUFFICIENT_BALANCE"], short)
         self.assert_nothing_sent()
 
+    def test_allowlisted_recipient_settles(self):
+        """Allowlist on and B's address listed on the network: planned, the entry is an enrollment fact."""
+        entry = whitebit_allowlist_entry("okx", "BEP20")
+        self.set_evidence(
+            "whitebit", lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": [entry]})
+        )
+        body = self.prepare("whitebit", "okx", network="BEP20")
+        self.assertEqual(body["status"], "ready", body)
+        facts = {item["fact"]: item for item in body["conditions"]}
+        self.assertEqual(facts["allowlist entry"]["value"], f"BEP20 {address('okx', 'BEP20')}")
+        self.assertEqual(facts["allowlist entry"]["kind"], "key")
+        self.assertIn("WhiteBIT allowlist entry", body["operatorInputs"]["enrollment"])
+        self.assertEqual(body["operatorInputs"]["perTransfer"], [])
+        # A TON destination is listed only with its exact memo.
+        ton = whitebit_allowlist_entry("okx", "TON")
+        self.assertIsNotNone(ton.get("memo"))
+        for entries, status in (([{k: v for k, v in ton.items() if k != "memo"}], "hold"), ([ton], "ready")):
+            with self.subTest(entries=entries):
+                self.set_evidence(
+                    "whitebit",
+                    lambda d, e=entries: d["key"].update(addressAllowlist={"enabled": True, "entries": e}),
+                )
+                body = self.prepare("whitebit", "okx", network="TON")
+                self.assertEqual(body["status"], status, body)
+                if status == "hold":
+                    self.assertEqual([r["code"] for r in body["reasons"]], ["RECIPIENT_NOT_ALLOWLISTED"])
+        self.assert_nothing_sent()
+
     def test_old_operator_lines_are_not_read(self):
-        """An operator copy of the withdrawable answer, an allowlist or a limit changes nothing."""
+        """An operator copy of the withdrawable answer, or a typed withdrawal limit, changes nothing."""
         self.set_evidence(
             "whitebit",
-            lambda d: d["key"].update(
-                addressAllowlist={"enabled": True, "entries": []},
-                withdrawLimit={"remaining": "1", "unit": "USDT"},
-            ),
+            lambda d: d["key"].update(withdrawLimit={"remaining": "1", "unit": "USDT"}),
         )
         self.set_evidence(
             "whitebit",
@@ -1379,7 +1447,7 @@ class WhiteBitRouteTests(VenueTestCase):
         self.assertEqual(body["plan"]["available"], "500 USDT in main")
         self.assertEqual(
             {item["fact"] for item in body["conditions"]},
-            {"entity", "contract BEP20 withdraw", "key withdrawal right"},
+            {"entity", "contract BEP20 withdraw", "key withdrawal right", "allowlist"},
         )
 
     def test_destination_holds(self):
@@ -1579,6 +1647,15 @@ class ConditionalDispatchTests(VenueTestCase):
                     lambda f: f.update(
                         {WHITEBIT_WITHDRAWABLE: {"__error": {"code": "NETWORK_ERROR", "message": "x"}}}
                     ),
+                ),
+            ),
+            # The allowlist setting is part of the key line the plan is bound to.
+            "allowlist switched on after the plan": (
+                "whitebit",
+                "OPERATOR_EVIDENCE_CHANGED",
+                lambda: self.set_evidence(
+                    "whitebit",
+                    lambda d: d["key"].update(addressAllowlist={"enabled": True, "entries": []}),
                 ),
             ),
             # The key right rests on the same file, so it is the first check to fail.

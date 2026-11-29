@@ -127,8 +127,8 @@ source key rotated after the prepare sends nothing (`CREDENTIALS_CHANGED`).
 
 **Enrollment versus per-transfer input.** Every operator fact still read is a one-time enrollment
 fact about the account or its key, never a value of one transfer: WhiteBIT's entity, its USDT
-contract pins per network and direction, and as source its key's withdrawal right; Gate's key
-withdrawal right as source. Each answer says so in `operatorInputs`: `enrollment` names these facts,
+contract pins per network and direction, and as source its key's withdrawal right and the account's
+withdrawal allowlist setting; Gate's key withdrawal right as source. Each answer says so in `operatorInputs`: `enrollment` names these facts,
 `perTransfer` lists any operator-typed per-transfer value, and is empty on every route. Each
 transfer's own inputs are the request (`from`, `to`, `amount`, optionally `network`); every amount,
 fee, minimum, limit, balance and venue state is read live. The one-time enrollment per account, and
@@ -139,6 +139,7 @@ why it is not automatic:
 | WhiteBIT, both | `entity`: `WhiteBIT.com`, jurisdiction outside the EEA and Turkey | no WhiteBIT read names the account's entity or country; EEA accounts cannot deposit or withdraw USDT |
 | WhiteBIT, both | `contracts[]`: the USDT contract per network and direction | no WhiteBIT API (assets, fee, address) publishes a token contract |
 | WhiteBIT, source | `key.withdraw` | WhiteBIT documents no read of a main-account key's permissions (only sub-account keys are listed, by the main account) |
+| WhiteBIT, source | `key.addressAllowlist`: `{"enabled": false}`, or `{"enabled": true, "entries": [{network, address, memo?}]}` with each destination address used | WhiteBIT's account allowlist (Settings > Allowlist, switched and edited with 2FA; [help article 33181700172061](https://help.whitebit.com/hc/en-gb/articles/33181700172061): "allowing you to withdraw them only to addresses on this list") has no API read; unknown holds `ALLOWLIST_UNKNOWN`, on without the recipient (network, address and memo, character for character) holds `RECIPIENT_NOT_ALLOWLISTED` |
 | Gate, source | `key.withdraw` | Gate's `GET /account/main_keys` (in ccxt 4.5.85 as `privateAccountGetMainKeys`) lists `perms` whose documented names (`wallet`, `spot`, `futures`, `delivery`, `earn`, `custody`, `options`, `account`, `loan`, `margin`, `unified`, `copy`, …; [gateapi-go v7.2.184 `AccountKeyInfoPerms`](https://github.com/gate/gateapi-go/blob/master/docs/AccountKeyInfoPerms.md), updated 2026-09-17) include no withdrawal permission |
 
 Each is bound to the key fingerprint, has its maximum age (entity and pins 90 days, key 30 days) and
@@ -162,6 +163,8 @@ scenario has an entry in `operatorInputs.perTransfer`.
 | imported; WhiteBIT's documented example (partially locked), main 300 USDT | 36 | 20 | 0 | 0 | none: the 25 USDT are within the proven 206.550640348154 USDT |
 | imported; WhiteBIT USDT fully held back (`assets.USDT` 0) | 36 | 13 | 0 | 7 | every WhiteBIT source `INSUFFICIENT_BALANCE` |
 | imported; WhiteBIT withdrawable read failing | 36 | 13 | 0 | 7 | every WhiteBIT source `WITHDRAWABLE_UNREADABLE` |
+| WhiteBIT allowlist on, every destination address listed | 36 | 20 | 0 | 0 | — |
+| WhiteBIT allowlist on, nothing listed | 36 | 13 | 0 | 7 | WhiteBIT sources `RECIPIENT_NOT_ALLOWLISTED` (7) |
 | account B's keys (WhiteBIT, Gate) with account A's evidence | 36 | 0 | 0 | 20 | into WhiteBIT `OPERATOR_EVIDENCE_BINDING_MISMATCH` (6); sources `SOURCE_KEY_RIGHT_UNKNOWN` with that `evidence` (14) |
 
 `fundkit_deposit_address` verifies all four chains on all eight venues (32 of 32; WhiteBIT
@@ -218,8 +221,9 @@ to the key the recipient was read with.
 **Legacy files.** A version 1 file (facts at the top level, bound to no key, as round 4 of this
 change documented it) holds `OPERATOR_EVIDENCE_UNBOUND` and cannot be imported. To migrate: run
 `fundkit evidence fingerprint <venue>`, move the facts into `accounts[0]` with a `binding`, set
-`version` to 2, and import the file. A `withdrawable` section, `addressAllowlist` or `withdrawLimit`
-left in a file is not read ([withdrawable USDT](#withdrawable-usdt)).
+`version` to 2, and import the file. A `withdrawable` section or a `withdrawLimit` left in a file is
+not read ([withdrawable USDT](#withdrawable-usdt)); `key.addressAllowlist` is read
+([sections](#sections-of-a-record)).
 
 ### Import into the session
 
@@ -252,7 +256,7 @@ the operator's shell.
 |---|---|---|---|---|
 | `entity` | WhiteBIT, both directions | `name` exactly `WhiteBIT.com`, `jurisdiction` ISO 3166-1 alpha-2 outside the EEA (EU, IS, LI, NO) and TR, `source`, `checkedAt` | WhiteBIT's account verification (KYC) page for the platform and country; the compliance rule is WhiteBIT's compliance page | 90 days |
 | `contracts[]` | WhiteBIT | one per `network` (`TRC20`, `BEP20`, `ERC20`, `TON`) and `direction` (`deposit`, `withdraw`): `contract` (must be the reference contract; the counterparty venue's own API must publish the same one on every route), `explorer` (the https page it was read on, which names the contract), `source`, `pinnedAt` | WhiteBIT's balances page, the chain icon next to the ticker, which opens the network's explorer (help articles [16546110583965](https://help.whitebit.com/hc/en-gb/articles/16546110583965) and [14857492129821](https://help.whitebit.com/hc/en-gb/articles/14857492129821): "check the network browser of each individual coin by clicking on the chain icon next to the ticker on the balances page") | 90 days |
-| `key` | Gate and WhiteBIT as source | `withdraw` (`true` or `false`), `source`, `checkedAt` | the key's permissions on the venue's API key page (WhiteBIT: [whitebit.com/settings/api](https://whitebit.com/settings/api), permission `Withdraw`, per WhiteBIT's [security best practices](https://docs.whitebit.com/best-practices/security)). `addressAllowlist` and `withdrawLimit` (round 4) are no longer read: WhiteBIT documents neither, and an operator-typed limit is not evidence | 30 days |
+| `key` | Gate and WhiteBIT as source | `withdraw` (`true` or `false`), `source`, `checkedAt`; WhiteBIT also `addressAllowlist`: `enabled` (`true` or `false`) and, when on, `entries[]` of `network`, `address` and `memo` (only when the address has one), each exactly as the destination's address answer shows it | the key's permissions on the venue's API key page (WhiteBIT: [whitebit.com/settings/api](https://whitebit.com/settings/api), permission `Withdraw`, per WhiteBIT's [security best practices](https://docs.whitebit.com/best-practices/security)); WhiteBIT's account allowlist on its Settings > Allowlist page ([help article 33181700172061](https://help.whitebit.com/hc/en-gb/articles/33181700172061), updated 2026-11-13: "if you add an address to the whitelist, you will only be able to withdraw funds to that address"). A `withdrawLimit` is not read: an operator-typed limit is not evidence | 30 days |
 
 ### Withdrawable USDT
 
@@ -671,7 +675,15 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
 - **Key right.** WhiteBIT documents no read of a main-account key's permissions, so the key's
   withdrawal right is a one-time enrollment fact in the evidence file, in the record bound to the
   connected key; missing or stale holds (`SOURCE_KEY_RIGHT_UNKNOWN`). WhiteBIT documents no per-key
-  address allowlist or withdrawal limit, and fundkit asks for neither. ccxt 4.5.85 has no WhiteBIT
+  address allowlist or withdrawal limit, and fundkit asks for no limit.
+- **Allowlist.** WhiteBIT's allowlist is an account setting ([help article 33181700172061](https://help.whitebit.com/hc/en-gb/articles/33181700172061)): when it is on, WhiteBIT
+  withdraws only to listed addresses, and it has no API read. So the record's key line states it
+  once (`addressAllowlist.enabled`, and when on, each destination address the account withdraws to,
+  network and memo included). Unknown holds `ALLOWLIST_UNKNOWN`; on without the recipient holds
+  `RECIPIENT_NOT_ALLOWLISTED` before any card (verified offline: absent, non-boolean, empty list,
+  listed on another network, different letter case, TON without its memo). The entry is an
+  enrollment fact like the others (bound to the key, 30 days, re-checked before sending); a
+  destination's address changes only when that venue gives a new one. ccxt 4.5.85 has no WhiteBIT
   account read either, so the record's account is what the operator states (`identity:
   operator-stated`); the key fingerprint is what ties it to the connection.
 - **Withdrawable amount.** `main_balance` includes deposits that are still held back (WhiteBIT

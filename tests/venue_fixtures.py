@@ -743,7 +743,8 @@ def whitebit_account(
     fingerprint: str | None = None,
     roles=ROLES_BOTH,
 ) -> dict:
-    """The one-time enrollment facts of one WhiteBIT account: entity, contract pins, key right."""
+    """The one-time enrollment facts of one WhiteBIT account: entity, contract pins, key right and the
+    account's withdrawal allowlist setting (off by default)."""
     pins = [
         {
             "network": code,
@@ -771,8 +772,18 @@ def whitebit_account(
             "withdraw": True,
             "source": "whitebit.com/settings/api (API key settings)",
             "checkedAt": iso(age),
+            # WhiteBIT's account allowlist (Settings > Allowlist, help article 33181700172061).
+            "addressAllowlist": {"enabled": False},
         },
     }
+
+
+def whitebit_allowlist_entry(venue: str, code: str) -> dict:
+    """One row of WhiteBIT's withdrawal allowlist as the operator copies it: the destination's address."""
+    entry = {"network": code, "address": address(venue, code)}
+    if memo(venue, code):
+        entry["memo"] = memo(venue, code)
+    return entry
 
 
 def whitebit_evidence(*, accounts: list | None = None, **account) -> dict:
