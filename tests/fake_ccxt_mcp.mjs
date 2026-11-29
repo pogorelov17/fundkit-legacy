@@ -15,7 +15,7 @@
 //     and record a dispatch only when not dryRun;
 //   * every JSON-RPC response it receives (a native form answer) is recorded by id;
 //   * fundkit_typed_read answers from fixtures "fundkit_typed_read:<read>" (a {"__sequence": [...]}
-//     answers its items in turn);
+//     answers its items in turn; so does a call_implicit_get fixture, each new sequence from its start);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
 //     answers call_implicit_get / call_read_method in ccxt-mcp's envelope {ok, data}; a value
 //     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call;
@@ -300,8 +300,15 @@ async function callTool(name, args) {
     case 'get_balance':
       return textResult({ USDT: { free: 1000, used: 0, total: 1000 } });
     case 'call_implicit_get': {
-      const data = fixture(name, args);
+      let data = fixture(name, args);
       if (data === undefined) return implicitGet(args);
+      // {"__sequence": [...]} answers its items in turn, then the last; each new sequence starts over.
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `implicit:${args.method}:${crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex')}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
       // A key-check fixture answers with another account's UID for a key that has its own override.
       const keyCheck = KEY_CHECKS[exchange];
       if (keyCheck && args.method === keyCheck[0] && keyUid() && data && typeof data === 'object') {
