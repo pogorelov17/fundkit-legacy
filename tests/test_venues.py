@@ -1471,12 +1471,17 @@ class WhiteBitRouteTests(VenueTestCase):
                 required(flexFee={"percent": "0.5", "minFee": "0", "maxFee": "0"}),
             ),
             "inexact fixed fee": ("DEPOSIT_FEE_UNKNOWN", required(fixedFee="abc")),
-            "deposit cap": ("INBOUND_CAP", required(maxAmount="10")),
+            # required.maxAmount is not a crypto credit cap (WhiteBIT); the public network maximum is.
+            "deposit cap": (
+                "ABOVE_DEPOSIT_MAX",
+                lambda f: f[WHITEBIT_ASSETS]["USDT"]["limits"]["deposit"]["BEP20"].update(max="10"),
+            ),
             "minimum above the credit": (
                 "BELOW_DEPOSIT_MIN",
                 lambda f: (
                     required(minAmount="30")(f),
                     f[WHITEBIT_FEES]["USDT (BEP20)"]["deposit"].update(min_amount="30"),
+                    f[WHITEBIT_ASSETS]["USDT"]["limits"]["deposit"]["BEP20"].update(min="30"),
                 ),
             ),
         }

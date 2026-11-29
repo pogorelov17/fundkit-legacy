@@ -26,10 +26,10 @@ from tests.test_venues import AMOUNT, OKX_CURRENCIES
 from tests.venue_fixtures import (
     IDS,
     MEXC_KEY_INFO,
+    WHITEBIT_ASSETS,
     WHITEBIT_FEES,
     kucoin_currency_key,
     mexc_key_info,
-    whitebit_address_key,
 )
 
 MEXC_ACCOUNT = params_key("call_implicit_get", "spotPrivateGetAccount")
@@ -470,15 +470,17 @@ def destination_for(source: str) -> str:
     return "okx" if source == "binance" else "binance"
 
 
-# A withdrawal limit or fee rate the venue's answer no longer carries is not "no limit" or "no fee":
-# only the value each venue documents for none qualifies (OKX `burningFeeRate` "" in its example,
-# KuCoin `maxWithdraw` null in every example). Each case: the source, how its answer changes, the hold.
+# A withdrawal limit or fee rate the venue always answers, missing from its answer, is not "no limit"
+# or "no fee": only the value each venue documents for none qualifies (OKX `burningFeeRate` "" in its
+# example, Bybit `withdrawMax` "-1"). Fields a venue documents as optional (KuCoin `maxWithdraw`,
+# WhiteBIT's fee-row `max_amount`) are in test_documented_fields instead. Each case: the source, how
+# its answer changes, the hold.
 SOURCE_FIELDS_ABSENT = {
     "Binance withdrawMax missing": (
         "binance",
         lambda f: drop(network_row("binance", f, "BEP20"), "withdrawMax"),
     ),
-    "Bybit remainAmount missing": ("bybit", lambda f: drop(f[fee_key()]["info"], "remainAmount")),
+    "Bybit withdrawMax missing": ("bybit", lambda f: drop(network_row("bybit", f, "BEP20"), "withdrawMax")),
     "Bybit withdrawPercentageFee missing": (
         "bybit",
         lambda f: drop(network_row("bybit", f, "BEP20"), "withdrawPercentageFee"),
@@ -488,7 +490,6 @@ SOURCE_FIELDS_ABSENT = {
     "OKX maxWd null": ("okx", lambda f: okx_row(f).update(maxWd=None)),
     "OKX burningFeeRate missing": ("okx", lambda f: drop(okx_row(f), "burningFeeRate")),
     "OKX burningFeeRate null": ("okx", lambda f: okx_row(f).update(burningFeeRate=None)),
-    "KuCoin maxWithdraw missing": ("kucoin", lambda f: drop(kucoin_row(f), "maxWithdraw")),
     "KuCoin withdrawFeeRate missing": ("kucoin", lambda f: drop(kucoin_row(f), "withdrawFeeRate")),
     "MEXC withdrawMax missing": ("mexc", lambda f: drop(network_row("mexc", f, "BEP20"), "withdrawMax")),
     "Gate withdraw_eachtime_limit missing": (
@@ -499,9 +500,9 @@ SOURCE_FIELDS_ABSENT = {
         "gate",
         lambda f: drop(f[GATE_STATUS][0], "withdraw_day_limit_remain"),
     ),
-    "WhiteBIT withdraw.max_amount missing": (
+    "WhiteBIT withdraw.fixed missing": (
         "whitebit",
-        lambda f: drop(network_row("whitebit", f, "BEP20")["withdraw"], "max_amount"),
+        lambda f: drop(network_row("whitebit", f, "BEP20")["withdraw"], "fixed"),
     ),
 }
 
@@ -608,12 +609,14 @@ class SourceKeyBeforeTheCardTests(FinalRecheckCase):
         self.assertEqual(self.dispatches(), [])
 
 
-# A destination deposit cap the answer no longer carries is not "no cap" (KuCoin documents null).
+# A destination field the answer always carries, missing, is not "none". KuCoin `maxDeposit` is
+# optional in KuCoin's schema and WhiteBIT's `required.maxAmount` is no crypto credit cap, so neither is
+# here any more (test_documented_fields covers both); an unreadable cap value still holds.
 DESTINATION_CAP_ABSENT = {
-    "KuCoin maxDeposit missing": ("kucoin", lambda f: drop(kucoin_row(f), "maxDeposit")),
-    "WhiteBIT required.maxAmount missing": (
+    "KuCoin maxDeposit not a decimal": ("kucoin", lambda f: kucoin_row(f).update(maxDeposit="x")),
+    "WhiteBIT network deposit maximum not a decimal": (
         "whitebit",
-        lambda f: drop(f[whitebit_address_key("BEP20")]["info"]["required"], "maxAmount"),
+        lambda f: f[WHITEBIT_ASSETS]["USDT"]["limits"]["deposit"]["BEP20"].update(max="x"),
     ),
 }
 

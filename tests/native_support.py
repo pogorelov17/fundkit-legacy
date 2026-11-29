@@ -177,6 +177,9 @@ def bybit_fixtures(
         "minAccuracy": "4",
         "withdrawFee": withdraw_fee,
         "withdrawPercentageFee": "0",
+        # Bybit's coin-info reference: "The maximum amount that can be withdrawn per transaction on
+        # this chain; -1 indicates no limit" (remainAmount: "Deprecated field, please ignore").
+        "withdrawMax": "-1",
     }
     if deposit_min is not None:
         chain["depositMin"] = deposit_min

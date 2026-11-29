@@ -874,7 +874,9 @@ class BitgetUnifiedAccountTests(BindingTestCase):
 
 
 class WhiteBitDepositMinimumTests(BindingTestCase):
-    """WhiteBIT names a deposit minimum in two documented places; either one binds, they must agree."""
+    """WhiteBIT names a deposit minimum in three documented places (the public network limit, the fee
+    row and the address answer); any one binds, all present must agree. The public network limit
+    follows the fee row here (both public, re-synced together)."""
 
     def minimums(self, *, required, listed) -> None:
         def change(fixtures):
@@ -885,6 +887,11 @@ class WhiteBitDepositMinimumTests(BindingTestCase):
                 else:
                     req["minAmount"] = required
                 fixtures[WHITEBIT_FEES][f"USDT ({code})"]["deposit"]["min_amount"] = listed
+                limit = fixtures[WHITEBIT_ASSETS]["USDT"]["limits"]["deposit"][code]
+                if listed is None:
+                    limit.pop("min", None)
+                else:
+                    limit["min"] = listed
 
         self.set_venue("whitebit", change)
         self.fresh_host()
@@ -966,7 +973,10 @@ class GateSavedAddressTests(BindingTestCase):
             for call in self.calls()
             if call["args"].get("method") == "privateWalletGetSavedAddress"
         ]
-        self.assertEqual(reads[-1]["params"], {"currency": "USDT", "chain": "BSC"})
+        # One page of at most 100 (Gate's largest), page 1; the book has fewer, so it ends there.
+        self.assertEqual(
+            reads[-1]["params"], {"currency": "USDT", "chain": "BSC", "limit": "100", "page": "1"}
+        )
         self.assert_nothing_sent()
 
     def test_recipient_must_be_saved_verified_and_unique(self):

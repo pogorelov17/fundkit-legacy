@@ -647,6 +647,7 @@ BYBIT_TRX = {
     "minAccuracy": "4",
     "withdrawFee": "1",
     "withdrawPercentageFee": "0",
+    "withdrawMax": "-1",
 }
 
 

@@ -128,6 +128,7 @@ def bybit_all_chains() -> dict:
                 "withdrawFee": fees[code],
                 "withdrawPercentageFee": "0",
                 "depositMin": "1",
+                "withdrawMax": "-1",
             }
         )
         entry = {
@@ -992,10 +993,44 @@ def recipient_of(venue: str, code: str) -> tuple[str, str | None]:
     return address(venue, code), memo(venue, code)
 
 
-def gate_saved_key(code: str) -> str:
+GATE_SAVED_PAGE_SIZE = 100  # Gate's saved_address `limit`: "Maximum number returned, up to 100"
+
+
+def gate_saved_key(code: str, page: int = 1) -> str:
+    """One page of Gate's GET /wallet/saved_address, as fundkit asks for it (the largest page size)."""
     return params_key(
-        "call_implicit_get", "privateWalletGetSavedAddress", {"currency": "USDT", "chain": IDS["gate"][code]}
+        "call_implicit_get",
+        "privateWalletGetSavedAddress",
+        {
+            "currency": "USDT",
+            "chain": IDS["gate"][code],
+            "limit": str(GATE_SAVED_PAGE_SIZE),
+            "page": str(page),
+        },
     )
+
+
+def gate_saved_pages(fixtures: dict, code: str, pages: list) -> None:
+    """Gate's address book for one chain as consecutive pages (each a list, or an answer such as an error)."""
+    for key in [key for key in fixtures if key.startswith(gate_saved_key(code, 1).rsplit('"page"', 1)[0])]:
+        del fixtures[key]
+    for number, rows in enumerate(pages, start=1):
+        fixtures[gate_saved_key(code, number)] = rows
+
+
+def gate_filler_rows(code: str, count: int, *, start: int = 0) -> list:
+    """Verified saved addresses of other recipients (never one of the venues' own addresses)."""
+    return [
+        {
+            "currency": "USDT",
+            "chain": IDS["gate"][code],
+            "address": address(f"other-{start + n}", code),
+            "name": f"other {start + n}",
+            "tag": "",
+            "verified": "1",
+        }
+        for n in range(count)
+    ]
 
 
 def gate_saved_row(venue: str, code: str, **fields) -> dict:

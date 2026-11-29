@@ -40,6 +40,7 @@ from tests.test_native import NOTICE
 from tests.venue_fixtures import (
     IDS,
     gate_evidence,
+    gate_filler_rows,
     whitebit_asset,
     whitebit_evidence,
     whitebit_fee_row,
@@ -124,6 +125,7 @@ BYBIT_COIN_INFO = {
                         "minAccuracy": "4",
                         "withdrawPercentageFee": "0",
                         "contractAddress": "0x55d398326f99059ff775485246999027b3197955",
+                        "withdrawMax": "-1",
                     }
                 ],
             }
@@ -489,6 +491,37 @@ class RealPlanFormTests(RealCcxtMcpTests):
         self.assertTrue(again["duplicate"])
         self.assertEqual(self.posts(), [])
         self.assert_no_files_with_secrets()
+
+    def test_real_bybit_withdraw_max_is_read_per_chain(self):
+        """Bybit's chains[].withdrawMax ("-1 indicates no limit") on the real parser; the deprecated
+        remainAmount is not read."""
+        self.unlock_from_card()
+        host = T3Host(self.host_env)
+        self.hosts.append(host)
+        for name, change, expected in (
+            ("-1, remainAmount absent", lambda rows: rows[0].pop("remainAmount"), ("ready", None)),
+            ("-1, remainAmount 0", lambda rows: rows[0].update(remainAmount="0"), ("ready", None)),
+            (
+                "5 on BSC",
+                lambda rows: rows[0]["chains"][0].update(withdrawMax="5"),
+                ("hold", "ABOVE_WITHDRAW_MAX"),
+            ),
+            (
+                "missing on BSC",
+                lambda rows: rows[0]["chains"][0].pop("withdrawMax"),
+                ("hold", "SOURCE_FIELDS"),
+            ),
+        ):
+            with self.subTest(case=name):
+                bybit = json.loads(json.dumps(BYBIT_COIN_INFO))
+                change(bybit["result"]["rows"])
+                (self.home / "recorder-overrides.json").write_text(
+                    json.dumps({"/v5/asset/coin/query-info": bybit})
+                )
+                body, _, _ = host.tool_full("fundkit_transfer_prepare", TEN_TO_BINANCE, timeout=180)
+                codes = [reason["code"] for reason in body.get("reasons", [])]
+                self.assertEqual((body.get("status"), codes[0] if codes else None), expected, body)
+        self.assertEqual(self.posts(), [], "zero withdrawal writes")
 
     def test_real_sub_one_plan_reaches_one_card_with_the_notice_and_cancel_sends_nothing(self):
         self.unlock_from_card()
@@ -1284,7 +1317,11 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
             ("okx", "/api/v5/asset/balances", {"ccy": "USDT"}),
             ("okx", "/api/v5/account/balance", {"ccy": "USDT"}),
             ("kucoin", "/api/v1/withdrawals/quotas", {"currency": "USDT", "chain": "bsc"}),
-            ("gate", "/api/v4/wallet/saved_address", {"currency": "USDT", "chain": "BSC"}),
+            (
+                "gate",
+                "/api/v4/wallet/saved_address",
+                {"currency": "USDT", "chain": "BSC", "limit": "100", "page": "1"},
+            ),
         ]
         for venue, path, query in expected:
             with self.subTest(path=path):
@@ -1293,6 +1330,44 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertEqual({line["method"] for line in lines}, {"GET"})
                 # fundkit's own scoped read (ccxt's fetchBalance also reads asset/balances unscoped).
                 self.assertIn(query, [line["query"] for line in lines])
+        self.assertEqual(self.posts(), [])
+
+    def test_real_gate_saved_address_book_is_read_across_its_pages(self):
+        """Gate answers at most 100 saved addresses per page: the recipient on page 2 is found, and the
+        same entry on two pages holds."""
+        saved = real_venue_answers.gate()["/api/v4/wallet/saved_address"]
+        binance = next(row for row in saved if row["chain"] == "BSC" and row["name"] == "binance BEP20")
+        filler = gate_filler_rows("BEP20", 100)
+        host = self.host()
+        for name, pages, expected in (
+            ("recipient only on page 2", {"1": filler, "2": saved}, ("ready", None)),
+            (
+                "recipient on page 1 and page 2",
+                {"1": [binance, *filler[:99]], "2": saved},
+                ("hold", "AMBIGUOUS_ROWS"),
+            ),
+        ):
+            with self.subTest(case=name):
+                self.set_answer(
+                    "gate", "/api/v4/wallet/saved_address", {"__byQuery": "page", "answers": pages}
+                )
+                before = len(self.requests_of("gate", "/api/v4/wallet/saved_address"))
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": "gate", "to": "binance", "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                codes = [reason["code"] for reason in body.get("reasons", [])]
+                self.assertEqual((body.get("status"), codes[0] if codes else None), expected, body)
+                lines = self.requests_of("gate", "/api/v4/wallet/saved_address")[before:]
+                self.assertEqual(
+                    [line["query"] for line in lines][:2],
+                    [
+                        {"currency": "USDT", "chain": "BSC", "limit": "100", "page": page}
+                        for page in ("1", "2")
+                    ],
+                )
+                self.assertEqual({line["method"] for line in lines}, {"GET"})
         self.assertEqual(self.posts(), [])
 
     # ----------------------------------------------------------------- the shared final recheck
@@ -1368,7 +1443,9 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 row.pop("burningFeeRate")
         kucoin_currency = real_venue_answers.kucoin()["/api/v3/currencies/USDT"]
         for chain in kucoin_currency["data"]["chains"]:
-            chain.pop("maxDeposit", None)
+            chain.pop("needTag", None)
+        whitebit_assets = real_venue_answers.whitebit()["/api/v4/public/assets"]
+        whitebit_assets["USDT"]["limits"]["deposit"]["BEP20"]["max"] = "10"
         cases = {
             "OKX maxWd dropped": (
                 "okx",
@@ -1382,12 +1459,22 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 ("okx", "/api/v5/asset/currencies", okx_no_rate),
                 "SOURCE_RECHECK_FAILED",
             ),
-            "KuCoin maxDeposit dropped": (
+            "KuCoin needTag dropped": (
                 "okx",
                 "kucoin",
                 ("kucoin", "/api/v3/currencies/USDT", kucoin_currency),
                 "DESTINATION_RECHECK_FAILED",
             ),
+            "WhiteBIT network deposit maximum 10 appears": (
+                "okx",
+                "whitebit",
+                ("whitebit", "/api/v4/public/assets", whitebit_assets),
+                "DESTINATION_RECHECK_FAILED",
+            ),
+        }
+        inner_of = {
+            "KuCoin needTag dropped": "MEMO_FLAG_UNKNOWN",
+            "WhiteBIT network deposit maximum 10 appears": "ABOVE_DEPOSIT_MAX",
         }
 
         def changing(venue, path, answer):
@@ -1413,9 +1500,7 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 )
                 self.assertEqual((result["status"], result["reason"]), ("not-sent", reason), result)
                 self.assertEqual(result["when"], "after the approval", result)
-                inner = (
-                    "SOURCE_FIELDS" if reason == "SOURCE_RECHECK_FAILED" else "DESTINATION_FIELD_UNREADABLE"
-                )
+                inner = inner_of.get(name, "SOURCE_FIELDS")
                 self.assertIn(f"{inner}: ", result["detail"], result)
                 self.assertEqual(len(host.cards) - cards, 1)
         self.assertEqual(self.posts(), [])

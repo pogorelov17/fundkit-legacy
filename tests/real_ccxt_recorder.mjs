@@ -15,6 +15,8 @@
 // signed read (WhiteBIT signs its private reads as POSTs); every other non-GET request still throws.
 // An answer whose `apikey` is "__ACCESS_KEY__" echoes the request's `accessKey` (MEXC apiKeyInfo
 // answers for the key it is asked about); the wire records that query value only as a hash.
+// An answer {"__byQuery": "<name>", "answers": {"<value>": answer}} answers by that query parameter
+// (Gate's saved_address pages by `page`); a value it does not list answers an empty list.
 // $HOME/recorder-delays.json, when present, delays answers per exchange id and answer key
 // ({"whitebit": {"POST /api/v4/main-account/balance": 300}}, in ms), and every signed request's
 // start and end time, process, path and body nonce go to $HOME/wire-times.jsonl, so a test can show
@@ -115,6 +117,8 @@ const KEY_CHECK_ANSWERS = {
               minAccuracy: '4',
               withdrawPercentageFee: '0',
               contractAddress: '0x55d398326f99059ff775485246999027b3197955',
+              // Bybit's reference: "-1 indicates no limit"; remainAmount above is deprecated.
+              withdrawMax: '-1',
             },
           ],
         },
@@ -226,7 +230,11 @@ async function answerOf(url, method, headers, body) {
   }
   for (const answers of [overrides, venues, KEY_CHECK_ANSWERS]) {
     if (!Object.hasOwn(answers, answerKey)) continue;
-    const answer = answers[answerKey];
+    let answer = answers[answerKey];
+    if (answer && typeof answer === 'object' && typeof answer.__byQuery === 'string') {
+      const value = parsed.searchParams.get(answer.__byQuery);
+      answer = Object.hasOwn(answer.answers ?? {}, value) ? answer.answers[value] : [];
+    }
     if (answer && typeof answer === 'object' && answer.__throw) {
       throw new ccxt[answer.__throw](answer.message ?? 'recorder: exchange error');
     }
