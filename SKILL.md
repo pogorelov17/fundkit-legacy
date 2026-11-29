@@ -989,11 +989,13 @@ Example (target credit): B must receive 300 USDT, `f = 1`, `d = 0`, model unconf
   makes `f` inexact: hold.
 - **Percentage fees.** A fee with a percentage part is exact only when its rate is zero (Bybit
   `withdrawPercentageFee`, Gate `withdraw_percent_on_chains`, KuCoin `withdrawFeeRate`, OKX
-  `burningFeeRate`). Otherwise `f` is unknown: hold.
+  `burningFeeRate`). Otherwise `f` is unknown: hold. A rate field missing from the answer is
+  unknown too, never zero (OKX documents `""` for none).
 - **Minimums, maximums and quotas.** Check `W` against A's withdrawal minimum (Gate: the larger
   of `withdraw_amount_mini` and the chain's `withdraw_amount_min`) and `C` against B's deposit
   minimum. Check `W` against A's per-transaction maximum where the venue reports one (OKX
-  `maxWd`, Bybit `remainAmount`), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
+  `maxWd`, Bybit `remainAmount`; a maximum missing from the answer is unknown, never "no maximum":
+  hold), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
   least 1.02 × `W`, a margin of this skill for the USD value of USDT; the native
   `fundkit_transfer_prepare` instead bounds it with OKX's own USD valuation,
   [recipients.md](references/recipients.md#native-tools-by-venue)) and against the
