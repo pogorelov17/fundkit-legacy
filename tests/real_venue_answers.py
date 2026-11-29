@@ -15,10 +15,12 @@ from tests.venue_fixtures import (
     CONTRACTS,
     IDS,
     MEXC_NETWORKS,
+    VENUES,
     WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     address,
     gate_address_row,
     gate_chain_row,
+    gate_saved_row,
     gate_withdraw_status,
     kucoin_address,
     kucoin_chain_row,
@@ -125,7 +127,10 @@ def bitget(code: str = "TON") -> dict:
 
 
 def gate() -> dict:
+    # Gate's verified withdrawal address book: every other venue's address on every chain.
+    saved = [gate_saved_row(venue, c) for venue in VENUES if venue != "gate" for c in CODES]
     return {
+        "/api/v4/wallet/saved_address": saved,
         "/api/v4/spot/currencies": [
             {
                 "currency": "USDT",

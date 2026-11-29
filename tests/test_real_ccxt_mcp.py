@@ -1235,3 +1235,31 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         self.assertTrue(self.requests_of("whitebit", "/api/v4/public/fee"))
         self.assertTrue(self.requests_of("whitebit", "/api/v4/public/assets"))
         self.assertEqual(self.posts(), [])
+
+    def test_real_new_source_reads_go_out_with_their_documented_parameters(self):
+        """OKX valuation, KuCoin withdrawal quota and Gate saved addresses: plain signed GETs, scoped."""
+        host = self.host()
+        for source in ("okx", "kucoin", "gate"):
+            with self.subTest(source=source):
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": "binance", "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "ready", body)
+        expected = [
+            ("okx", "/api/v5/asset/asset-valuation", {"ccy": "USD"}),
+            ("okx", "/api/v5/asset/balances", {"ccy": "USDT"}),
+            ("okx", "/api/v5/account/balance", {"ccy": "USDT"}),
+            ("kucoin", "/api/v1/withdrawals/quotas", {"currency": "USDT", "chain": "bsc"}),
+            ("gate", "/api/v4/wallet/saved_address", {"currency": "USDT", "chain": "BSC"}),
+        ]
+        for venue, path, query in expected:
+            with self.subTest(path=path):
+                lines = self.requests_of(venue, path)
+                self.assertTrue(lines, path)
+                self.assertEqual({line["method"] for line in lines}, {"GET"})
+                # fundkit's own scoped read (ccxt's fetchBalance also reads asset/balances unscoped).
+                self.assertIn(query, [line["query"] for line in lines])
+        self.assertEqual(self.posts(), [])

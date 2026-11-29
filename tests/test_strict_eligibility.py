@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 
+from tests.native_support import params_key
 from tests.test_evidence_binding import BindingTestCase
 from tests.test_venues import AMOUNT, OKX_CURRENCIES
 from tests.venue_fixtures import (
@@ -36,6 +37,8 @@ from tests.venue_fixtures import (
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
     WHITEBIT_WITHDRAWABLE,
+    gate_saved_key,
+    gate_saved_row,
     kucoin_currency_key,
     kucoin_quota_key,
     mexc_key_info,
@@ -411,6 +414,7 @@ class KuCoinQuotaAndCapTests(BindingTestCase):
         self.assert_nothing_sent()
 
 
+GATE_CHAINS = params_key("call_implicit_get", "publicWalletGetCurrencyChains", {"currency": "USDT"})
 FOREIGN_MEXC_KEY = "mx0vglFOREIGNKEY0123456789abcdef"
 
 
@@ -614,3 +618,92 @@ class WhiteBitJurisdictionTests(BindingTestCase):
                 body = self.prepare("okx", "whitebit", network="BEP20")
                 self.assertEqual(body.get("status"), status, body)
         self.assert_nothing_sent()
+
+
+class GateSavedAddressTests(BindingTestCase):
+    """Gate as source: exactly one verified saved address equal to the recipient, chain and memo."""
+
+    def rows(self, code: str, rows: list) -> None:
+        def change(fixtures):
+            fixtures[gate_saved_key(code)] = rows
+            # The fixture follows Gate's live TON row (withdrawals disabled); open it for the memo cases.
+            for row in fixtures[GATE_CHAINS]:
+                row["is_withdraw_disabled"] = 0
+
+        self.set_venue("gate", change)
+        self.fresh_host()
+
+    def test_saved_address_is_read_for_the_chain(self):
+        body = self.prepare("gate", "okx", network="BEP20")
+        self.assertEqual(body.get("status"), "ready", body)
+        reads = [
+            call["args"]
+            for call in self.calls()
+            if call["args"].get("method") == "privateWalletGetSavedAddress"
+        ]
+        self.assertEqual(reads[-1]["params"], {"currency": "USDT", "chain": "BSC"})
+        self.assert_nothing_sent()
+
+    def test_recipient_must_be_saved_verified_and_unique(self):
+        okx = gate_saved_row("okx", "BEP20")
+        okx_ton = gate_saved_row("okx", "TON")
+        cases = {
+            "not saved": ("BEP20", [gate_saved_row("kucoin", "BEP20")], "RECIPIENT_NOT_WHITELISTED"),
+            "saved, not verified": ("BEP20", [{**okx, "verified": "0"}], "RECIPIENT_NOT_VERIFIED"),
+            "saved twice": ("BEP20", [okx, {**okx, "name": "again"}], "AMBIGUOUS_ROWS"),
+            "letter case differs": (
+                "BEP20",
+                [{**okx, "address": okx["address"].upper()}],
+                "RECIPIENT_NOT_WHITELISTED",
+            ),
+            "on another chain": ("BEP20", [{**okx, "chain": "ETH"}], "RECIPIENT_NOT_WHITELISTED"),
+            "another currency": ("BEP20", [{**okx, "currency": "USDC"}], "RECIPIENT_NOT_WHITELISTED"),
+            "memo differs": ("TON", [{**okx_ton, "tag": "1"}], "RECIPIENT_NOT_WHITELISTED"),
+            "memo missing": ("TON", [{**okx_ton, "tag": ""}], "RECIPIENT_NOT_WHITELISTED"),
+            "read fails": (
+                "BEP20",
+                {"__error": {"code": "EXCHANGE_ERROR", "message": "x"}},
+                "WHITELIST_UNREADABLE",
+            ),
+            "not a list": ("BEP20", {"rows": []}, "WHITELIST_UNREADABLE"),
+        }
+        for name, (code, rows, hold_code) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.rows(code, rows)
+                body = self.prepare("gate", "okx", network=code)
+                self.assertEqual(body.get("status"), "hold", body)
+                self.assertEqual([r["code"] for r in body["reasons"]], [hold_code], body)
+        self.assert_nothing_sent()
+
+    def test_removed_while_the_card_is_open_sends_nothing(self):
+        self.host_t3.close()
+
+        def while_open(_params):
+            self.set_venue("gate", lambda f: f.update({gate_saved_key("BEP20"): []}))
+            return "approve"
+
+        host = self.host_t3 = self.t3(decisions=[while_open])
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "gate", "to": "okx", "amount": AMOUNT, "network": "BEP20"},
+            timeout=120,
+        )
+        self.assertEqual(body.get("status"), "ready", body)
+        result = self.confirm(host, body["planId"])
+        self.assertEqual(len(host.cards), 1, result)
+        self.assertEqual((result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result)
+        self.assertEqual(result.get("when"), "after the approval", result)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_saved_address_still_there_sends_once(self):
+        self.host_t3.close()
+        host = self.host_t3 = self.t3(decisions=["approve"])
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "gate", "to": "okx", "amount": AMOUNT, "network": "BEP20"},
+            timeout=120,
+        )
+        result = self.confirm(host, body["planId"])
+        self.assertEqual(result["status"], "sent", result)
+        self.assertEqual(len(self.dispatches()), 1)

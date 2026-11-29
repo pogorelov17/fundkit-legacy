@@ -17,6 +17,9 @@ from pathlib import Path
 
 from tests.native_support import (
     BINANCE_BSC,
+    BINANCE_TON,
+    BINANCE_TON_MEMO,
+    BINANCE_TRX,
     BYBIT_BSC,
     USDT_BSC,
     USDT_ETH,
@@ -920,8 +923,49 @@ def write_evidence(home: Path, venue: str, data: dict, mode: int = 0o600) -> Pat
 
 
 # --------------------------------------------------------------------------- all eight
-def all_venue_fixtures() -> dict:
+def recipient_of(venue: str, code: str) -> tuple[str, str | None]:
+    """The deposit address and memo each venue's fixture answers on one chain."""
+    if venue == "binance":
+        return {
+            "BEP20": (BINANCE_BSC, None),
+            "ERC20": (BINANCE_BSC, None),
+            "TRC20": (BINANCE_TRX, None),
+            "TON": (BINANCE_TON, BINANCE_TON_MEMO),
+        }[code]
+    if venue == "bybit" and code in ("BEP20", "ERC20"):
+        return BYBIT_BSC, None
+    return address(venue, code), memo(venue, code)
+
+
+def gate_saved_key(code: str) -> str:
+    return params_key(
+        "call_implicit_get", "privateWalletGetSavedAddress", {"currency": "USDT", "chain": IDS["gate"][code]}
+    )
+
+
+def gate_saved_row(venue: str, code: str, **fields) -> dict:
+    """One row of Gate's GET /wallet/saved_address (gateapi SavedAddress: currency, chain, address,
+    name, tag, verified), for a destination venue's own address."""
+    addr, tag = recipient_of(venue, code)
     return {
+        "currency": "USDT",
+        "chain": IDS["gate"][code],
+        "address": addr,
+        "name": f"{venue} {code}",
+        "tag": tag or "",
+        "verified": "1",
+        **fields,
+    }
+
+
+def gate_save_recipients(fixtures: dict) -> None:
+    """Gate's verified withdrawal address book holds every other venue's address on every chain."""
+    for code in CODES:
+        fixtures[gate_saved_key(code)] = [gate_saved_row(venue, code) for venue in VENUES if venue != "gate"]
+
+
+def all_venue_fixtures() -> dict:
+    fixtures = {
         "binance": binance_all_chains(),
         "bybit": bybit_all_chains(),
         "okx": okx_fixtures(),
@@ -931,6 +975,8 @@ def all_venue_fixtures() -> dict:
         "mexc": mexc_fixtures(),
         "whitebit": whitebit_fixtures(),
     }
+    gate_save_recipients(fixtures["gate"])
+    return fixtures
 
 
 def mutated(fixtures: dict, venue: str, change) -> dict:
