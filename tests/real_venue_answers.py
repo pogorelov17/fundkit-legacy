@@ -22,6 +22,7 @@ from tests.venue_fixtures import (
     gate_withdraw_status,
     kucoin_address,
     kucoin_chain_row,
+    kucoin_quota,
     mexc_network_row,
     okx_address_row,
     okx_currency_row,
@@ -53,6 +54,20 @@ def okx() -> dict:
             "msg": "",
             "data": [{"ccy": "USDT", "availBal": FREE, "bal": FREE, "frozenBal": "0"}],
         },
+        # OKX's USD valuation of the funding account (the 24 h quota is in USD) and the trading
+        # account's USDT (none here), in the shapes of OKX's v5 reference.
+        "/api/v5/asset/asset-valuation": {
+            "code": "0",
+            "msg": "",
+            "data": [
+                {
+                    "details": {"classic": "0", "earn": "0", "funding": "812.52", "trading": "0"},
+                    "totalBal": "812.52",
+                    "ts": "1764300000000",
+                }
+            ],
+        },
+        "/api/v5/account/balance": {"code": "0", "msg": "", "data": [{"details": [], "totalEq": "0"}]},
     }
 
 
@@ -182,6 +197,8 @@ def kucoin(code: str = "BEP20") -> dict:
             },
         },
         "/api/v3/deposit-addresses": {"code": "200000", "data": [kucoin_address(code)]},
+        # The signed withdrawal quota for USDT on the chain (KuCoin's reference shape).
+        "/api/v1/withdrawals/quotas": {"code": "200000", "data": kucoin_quota(code)},
         "/api/v1/accounts": {
             "code": "200000",
             "data": [

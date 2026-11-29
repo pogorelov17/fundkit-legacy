@@ -657,7 +657,13 @@ class VenueRouteHoldTests(VenueTestCase):
         cases = [
             ("okx", "WITHDRAW_DISABLED", lambda f: f[okx_rows]["data"][1].update(canWd=False)),
             ("okx", "FEE_NOT_EXACT", lambda f: f[okx_rows]["data"][1].update(burningFeeRate="0.001")),
-            ("okx", "ABOVE_WITHDRAW_MAX", lambda f: f[okx_rows]["data"][1].update(usedWdQuota="9999990")),
+            # 10 USD of the 24 h quota left: no USDT amount is taken as 10 USD (lib/venues/okx.mjs).
+            (
+                "okx",
+                "WITHDRAW_QUOTA_UNPROVEN",
+                lambda f: f[okx_rows]["data"][1].update(usedWdQuota="9999990"),
+            ),
+            ("okx", "ABOVE_WITHDRAW_MAX", lambda f: f[okx_rows]["data"][1].update(maxWd="20")),
             (
                 "okx",
                 "INSUFFICIENT_BALANCE",

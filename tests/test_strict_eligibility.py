@@ -23,12 +23,17 @@ from __future__ import annotations
 import json
 
 from tests.test_evidence_binding import BindingTestCase
-from tests.test_venues import AMOUNT
+from tests.test_venues import AMOUNT, OKX_CURRENCIES
 from tests.venue_fixtures import (
+    OKX_FUNDING,
+    OKX_TRADING,
+    OKX_VALUATION,
     WHITEBIT_ASSETS,
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
     WHITEBIT_WITHDRAWABLE,
+    kucoin_currency_key,
+    kucoin_quota_key,
     whitebit_allowlist_entry,
     whitebit_asset,
     whitebit_fee_row,
@@ -250,4 +255,151 @@ class WhiteBitLargePublicListTests(BindingTestCase):
                     body = self.prepare(source, destination, network="BEP20")
                     self.assertEqual(body.get("status"), "hold", body)
                     self.assertEqual([r["code"] for r in body["reasons"]], [code], body)
+        self.assert_nothing_sent()
+
+
+class OkxWithdrawalQuotaTests(BindingTestCase):
+    """OKX's 24 h quota is in USD: a USDT amount fits it only through OKX's own USD valuation."""
+
+    def okx(self, *, quota=None, valuation=None, trading=None, balances=None, drop=()) -> None:
+        def change(fixtures):
+            for row in fixtures[OKX_CURRENCIES]["data"]:
+                if quota is not None:
+                    row.update(quota)
+                for field in drop:
+                    row.pop(field, None)
+            if valuation is not None:
+                fixtures[OKX_VALUATION] = valuation
+            if trading is not None:
+                fixtures[OKX_TRADING] = trading
+            if balances is not None:
+                fixtures[OKX_FUNDING] = balances
+
+        self.set_venue("okx", change)
+        self.fresh_host()
+
+    def held(self, amount: str = AMOUNT) -> list[str]:
+        body = self.prepare("okx", "binance", network="BEP20", amount=amount)
+        self.assertEqual(body.get("status"), "hold", body)
+        return [reason["code"] for reason in body["reasons"]]
+
+    def test_usd_quota_is_not_taken_as_usdt(self):
+        # 25 USD left: with OKX valuing funding at 812.52 USD for 812.44 USDT, 25 USDT (plus fee) is
+        # not proven to fit; the bound is (25 - 1 - (0 + 1)) * 812.44 / (812.52 + 0.01).
+        self.okx(quota={"wdQuota": "25", "usedWdQuota": "0"})
+        self.assertEqual(self.held(), ["WITHDRAW_QUOTA_UNPROVEN"])
+        body = self.prepare("okx", "binance", network="BEP20", amount="20")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.assert_nothing_sent()
+
+    def test_missing_or_unreadable_quota_figures_hold(self):
+        cases = {
+            "usedWdQuota missing": {"drop": ("usedWdQuota",)},
+            "usedWdQuota empty": {"quota": {"usedWdQuota": ""}},
+            "wdQuota missing": {"drop": ("wdQuota",)},
+            "valuation read fails": {"valuation": {"__error": {"code": "EXCHANGE_ERROR", "message": "x"}}},
+            "valuation in no USD figure": {"valuation": {"code": "0", "data": [{"details": {}}]}},
+            "funding valued 0 with USDT on it": {
+                "valuation": {"code": "0", "data": [{"details": {"funding": "0"}, "totalBal": "0"}]}
+            },
+        }
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.okx(**change)
+                self.assertEqual(self.held(), ["WITHDRAW_QUOTA_UNREADABLE"])
+        self.assert_nothing_sent()
+
+    def test_trading_usdt_valuation_also_bounds_the_unit(self):
+        """Funding mostly other assets: OKX's own eqUsd of USDT on the trading account bounds one USDT."""
+        rich = {"code": "0", "data": [{"details": {"funding": "100000"}, "totalBal": "100000"}]}
+        self.okx(quota={"wdQuota": "25", "usedWdQuota": "0"}, valuation=rich)
+        self.assertEqual(self.held("20"), ["WITHDRAW_QUOTA_UNPROVEN"])
+        trading = {"code": "0", "data": [{"details": [{"ccy": "USDT", "eq": "100", "eqUsd": "100.01"}]}]}
+        self.okx(trading=trading)
+        body = self.prepare("okx", "binance", network="BEP20", amount="20")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.assert_nothing_sent()
+
+    def test_eligible_fixture_is_ready_with_the_bound_shown(self):
+        body = self.prepare("okx", "binance", network="BEP20")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.assertTrue(body["plan"]["withdrawQuota"].endswith("USDT)"), body["plan"])
+        self.assertIn("wdQuota 10000000 USD, used 0 USD", body["plan"]["withdrawQuota"])
+        self.assert_nothing_sent()
+
+
+class KuCoinQuotaAndCapTests(BindingTestCase):
+    """KuCoin: the signed withdrawal quota per asset and chain, and the deposit cap per chain."""
+
+    def quota(self, code: str = "BEP20", **fields) -> None:
+        self.set_venue("kucoin", lambda f: f[kucoin_quota_key(code)]["data"].update(fields))
+        self.fresh_host()
+
+    def held(self, **extra) -> list[str]:
+        body = self.prepare("kucoin", "okx", network="BEP20", **extra)
+        self.assertEqual(body.get("status"), "hold", body)
+        return [reason["code"] for reason in body["reasons"]]
+
+    def test_quota_holds_even_with_a_healthy_main_balance_and_coin_row(self):
+        cases = {
+            "isWithdrawEnabled false": ({"isWithdrawEnabled": False}, "WITHDRAW_DISABLED"),
+            "availableAmount 0": ({"availableAmount": "0"}, "INSUFFICIENT_BALANCE"),
+            "availableAmount below the debit": ({"availableAmount": "25.1"}, "INSUFFICIENT_BALANCE"),
+            "remainAmount 0": ({"remainAmount": "0"}, "ABOVE_WITHDRAW_MAX"),
+            "withdrawMinFee differs from the coin row": ({"withdrawMinFee": "0.8"}, "FEE_NOT_EXACT"),
+            "withdrawMinSize above the amount": ({"withdrawMinSize": "30"}, "BELOW_WITHDRAW_MIN"),
+            "another chain": ({"chain": "ERC20"}, "WRONG_CHAIN"),
+            "another currency": ({"currency": "USDC"}, "WRONG_COIN"),
+            "availableAmount not a decimal": ({"availableAmount": None}, "SOURCE_FIELDS"),
+        }
+        for name, (fields, code) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.quota(**fields)
+                self.assertEqual(self.held(), [code])
+        self.assert_nothing_sent()
+
+    def test_failed_quota_read_holds(self):
+        self.set_venue(
+            "kucoin",
+            lambda f: f.update(
+                {kucoin_quota_key("BEP20"): {"__error": {"code": "EXCHANGE_ERROR", "message": "x"}}}
+            ),
+        )
+        self.fresh_host()
+        self.assertEqual(self.held(), ["SOURCE_FIELDS"])
+        self.assert_nothing_sent()
+
+    def test_quota_is_read_with_currency_and_chain(self):
+        body = self.prepare("kucoin", "okx", network="BEP20")
+        self.assertEqual(body.get("status"), "ready", body)
+        calls = [
+            call["args"]
+            for call in self.calls()
+            if call["args"].get("method") == "privateGetWithdrawalsQuotas"
+        ]
+        self.assertEqual(calls[-1]["params"], {"currency": "USDT", "chain": "bsc"})
+        self.assert_nothing_sent()
+
+    def test_deposit_cap_blocks_a_larger_possible_credit(self):
+        def cap(value):
+            def change(f):
+                for chain in f[kucoin_currency_key()]["data"]["chains"]:
+                    chain["maxDeposit"] = value
+
+            return change
+
+        self.set_venue("kucoin", cap("2"))
+        self.fresh_host()
+        body = self.prepare("okx", "kucoin", network="BEP20")
+        self.assertEqual(body.get("status"), "hold", body)
+        self.assertEqual([r["code"] for r in body["reasons"]], ["ABOVE_DEPOSIT_MAX"], body)
+        # At or below the cap (credit at most 2): planned.
+        body = self.prepare("okx", "kucoin", network="BEP20", amount="1.98")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.set_venue("kucoin", cap("two"))
+        self.fresh_host()
+        body = self.prepare("okx", "kucoin", network="BEP20")
+        self.assertEqual([r["code"] for r in body["reasons"]], ["DESTINATION_FIELD_UNREADABLE"], body)
         self.assert_nothing_sent()

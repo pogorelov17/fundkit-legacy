@@ -209,10 +209,33 @@ def okx_fixtures(*, perm: str = "read_only,withdraw") -> dict:
             "data": rows,
         },
         params_key("call_read_method", "fetchBalance", {"type": "funding"}): {"USDT": {"free": BALANCE}},
+        # The USD valuation behind the 24 h quota (OKX v5 "Get balance" and "Get account asset
+        # valuation", "Get balance" of the trading account): the funding account holds the 812.44 USDT
+        # and a little else, valued 812.52 USD; the trading account holds no USDT.
+        OKX_FUNDING: {
+            "code": "0",
+            "data": [{"ccy": "USDT", "bal": str(BALANCE), "frozenBal": "0", "availBal": str(BALANCE)}],
+        },
+        OKX_VALUATION: {
+            "code": "0",
+            "data": [
+                {
+                    "details": {"classic": "0", "earn": "0", "funding": "812.52", "trading": "0"},
+                    "totalBal": "812.52",
+                    "ts": "1764300000000",
+                }
+            ],
+        },
+        OKX_TRADING: {"code": "0", "data": [{"details": [], "totalEq": "0"}]},
     }
     for code in CODES:
         okx_gated(fixtures, code, okx_address_row(code))
     return fixtures
+
+
+OKX_FUNDING = params_key("call_implicit_get", "privateGetAssetBalances", {"ccy": "USDT"})
+OKX_VALUATION = params_key("call_implicit_get", "privateGetAssetAssetValuation", {"ccy": "USD"})
+OKX_TRADING = params_key("call_implicit_get", "privateGetAccountBalance", {"ccy": "USDT"})
 
 
 def okx_gated(fixtures: dict, code: str, row: dict, network: str | None = None) -> None:
@@ -466,7 +489,40 @@ def kucoin_fixtures(*, permission: str = "General,Withdrawal", mode: str = "CLAS
     }
     for code in CODES:
         fixtures[kucoin_address_key(code)] = {"code": "200000", "data": [kucoin_address(code)]}
+        fixtures[kucoin_quota_key(code)] = {"code": "200000", "data": kucoin_quota(code)}
     return fixtures
+
+
+def kucoin_quota_key(code: str) -> str:
+    return params_key(
+        "call_implicit_get",
+        "privateGetWithdrawalsQuotas",
+        {"currency": "USDT", "chain": IDS["kucoin"][code]},
+    )
+
+
+def kucoin_quota(code: str, **fields) -> dict:
+    """GET /api/v1/withdrawals/quotas for USDT on one chain (KuCoin's reference shape)."""
+    row = kucoin_chain_row(code)
+    return {
+        "currency": "USDT",
+        "limitBTCAmount": "15.79590095",
+        "usedBTCAmount": "0.00000000",
+        "quotaCurrency": "USDT",
+        "limitQuotaCurrencyAmount": "999999.00000000",
+        "usedQuotaCurrencyAmount": "0",
+        "remainAmount": "999999",
+        "availableAmount": str(BALANCE),
+        "withdrawMinFee": row["withdrawalMinFee"],
+        "innerWithdrawMinFee": "0",
+        "withdrawMinSize": row["withdrawalMinSize"],
+        "isWithdrawEnabled": True,
+        "precision": 6,
+        "chain": row["chainName"],
+        "reason": None,
+        "lockedAmount": "0",
+        **fields,
+    }
 
 
 def kucoin_live_fee_shape(fixtures: dict) -> None:
