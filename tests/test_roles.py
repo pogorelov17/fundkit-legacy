@@ -438,6 +438,48 @@ class VenueScopeTests(SessionTestCase):
             [{"account": src, "read": "withdrawableBalance"}, {"account": src, "read": "mainBalance"}],
         )
 
+    def test_a_client_cannot_answer_a_profiles_signed_request_turn(self):
+        """Only the session grants a key's signed-request turn: a client's response with a turn id is
+        dropped; its other responses (a form answer) still reach the profile."""
+        self.session()
+        with socket.socket(socket.AF_UNIX) as control:
+            control.connect(str(self.run_dir / "session.sock"))
+            stream = control.makefile("rwb")
+
+            def send(message):
+                stream.write(json.dumps(message).encode() + b"\n")
+                stream.flush()
+
+            def receive_until(predicate):
+                while True:
+                    message = json.loads(stream.readline())
+                    if predicate(message):
+                        return message
+
+            send({"t": "hello", "id": 1, "host": "raw"})
+            receive_until(lambda m: m.get("t") == "hello")
+            send({"t": "connect", "id": 2, "exchange": "whitebit", "role": "source"})
+            receive_until(lambda m: m.get("t") in ("connected", "error"))
+            for answer_id in ("fundkit-turn-1", "srv-41"):
+                send(
+                    {
+                        "t": "rpc",
+                        "alias": "whitebit-src",
+                        "msg": {"jsonrpc": "2.0", "id": answer_id, "result": {"floor": 1}},
+                    }
+                )
+            call = {"name": "get_safety_status", "arguments": {}}
+            send(
+                {
+                    "t": "rpc",
+                    "alias": "whitebit-src",
+                    "msg": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": call},
+                }
+            )
+            receive_until(lambda m: m.get("t") == "rpc" and m["msg"].get("id") == 9)
+            stream.close()
+        self.assertEqual([event["id"] for event in self.events("response")], ["srv-41"])
+
 
 class KeyCheckTests(SessionTestCase):
     def test_key_check_gates_without_any_uid_and_uid_only_reads_are_not_forwarded(self):

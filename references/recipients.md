@@ -275,8 +275,8 @@ before every signed WhiteBIT request the host also takes that key's turn from th
 ([`lib/session/signed-order.mjs`](../lib/session/signed-order.mjs)): one signed request per key at a
 time across the session, in request order, signed above the highest nonce the key has used so far.
 A turn is held only while one request is signed, sent and answered (never while a human answers a
-form), is released when its process exits, and a turn not granted within 60 s fails the request
-before anything is signed (verified with the pinned ccxt 4.5.85: a slow deposit-only address read
+form), is released when its process exits, is granted only by the daemon (a client's response with
+a turn id is dropped), and a turn not granted within 60 s fails the request before anything is signed (verified with the pinned ccxt 4.5.85: a slow deposit-only address read
 and a source's typed reads on one key never overlap, and their nonces strictly increase). The tool takes only `{account, read}` with a
 listed read name: no path, method or parameter comes from the caller, and the session forwards it
 only on a source profile of that venue (and on its plan profile, for the re-read). It runs only on

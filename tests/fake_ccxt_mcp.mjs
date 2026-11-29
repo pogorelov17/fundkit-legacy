@@ -13,6 +13,7 @@
 //   * withdraw and transfer ask for the native form like ccxt-mcp (elicitation/create with one
 //     required boolean `confirm` and ccxt-mcp's exact message format), check maxTransferValue,
 //     and record a dispatch only when not dryRun;
+//   * every JSON-RPC response it receives (a native form answer) is recorded by id;
 //   * fundkit_typed_read answers from fixtures "fundkit_typed_read:<read>" (a {"__sequence": [...]}
 //     answers its items in turn);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
@@ -320,6 +321,7 @@ function initialize(message) {
 
 function onMessage(message) {
   if (message.method === undefined) {
+    record({ type: 'response', id: message.id ?? null });
     const resolve = pendingAnswers.get(message.id);
     pendingAnswers.delete(message.id);
     resolve?.(message);
