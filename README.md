@@ -93,8 +93,9 @@ English, so the agent shows the plan in your language in the chat just before th
 **`Move 300 USDT from Bybit to Binance`**
 
 - either a **hold** with the exact reason and nothing sent, never a request to look something up;
-- or a **plan**: route, network, amount, fee, what leaves A and what arrives on B, the recipient
-  and memo read from B's own account, and an expiry. The amount is the withdrawal amount unless
+- or a **plan**: route, network, amount, fee, what leaves A, B's deposit fee (charged on what
+  reaches B's address) and what arrives on B, worked out for each way A may take its fee, the
+  recipient and memo read from B's own account, and an expiry. The amount is the withdrawal amount unless
   the request says it is the most that may leave A (`amountType: "debit"`) or the least that
   must arrive on B (`"credit"`);
 - into KuCoin, whose reads show no deposit fee, only a source debit is planned: the debit, A's

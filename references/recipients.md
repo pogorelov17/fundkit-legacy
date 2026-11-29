@@ -517,6 +517,51 @@ Hold on any of these: an empty result, several eligible rows, a row for the wron
 requires one or the venue returns the field, or any field that differs between the reads. Repeat
 step 3 just before OPEN or before the withdrawal. Any change needs a new sheet or plan.
 
+### Transfer calculation
+
+The native tools compute every figure in exact units of 1e-12 USDT (`lib/venues/calculation.mjs`).
+A withdrawal amount `W` and the source's withdrawal fee `f` give one scenario per treatment of that
+fee that is possible: on top (debit `D = W + f`, incoming `N = W`), included (`D = W`, `N = W − f`),
+or, when the source does not confirm which (`unconfirmed`), both. Per scenario:
+
+- destination deposit fee `d = b + ceil(r × N)`, charged on the incoming deposit `N`, rounded up once
+  at 1e-12 USDT (`b` the fixed part, `r` the rate; KuCoin `depositFeeRate`, WhiteBIT's fixed fee,
+  known zero on the others);
+- credit `C = N − d`, total cost `D − C = f + d`.
+
+Each scenario is computed first and the extrema are taken after: the largest cost is the worst
+scenario's `f + d`, never the largest debit of one scenario less the smallest credit of the other.
+No possible scenario may leave a nonpositive deposit or credit (`CREDIT_NOT_POSITIVE`). Example:
+OKX (unconfirmed, `f = 0.4`) withdraws 40 into KuCoin at `r = 0.0275`: on top `N = 40`, `d = 1.1`,
+`C = 38.9`, cost 1.5; included `N = 39.6`, `d = 1.089`, `C = 38.511`, cost 1.489. The plan shows a
+destination fee of 1.089–1.1 USDT and a credit of 38.511–38.9.
+
+- **Source debit** (`amountType: "debit"`): `W` is the debit ceiling less `f` (the ceiling itself
+  when the fee is included), rounded **down** to the source step.
+- **Target credit** (`"credit"`, `0 ≤ r < 1`): the incoming deposit must be at least
+  `N* = ceil((T + b) / (1 − r))` in units (for integers, `N − b − ceil(rN) ≥ T` exactly when
+  `N(1 − r) ≥ T + b`); `W = N*`, plus `f` when the fee may be included, rounded **up** to the step,
+  and the forward calculation confirms that `W` reaches `T` in every scenario and the step before it
+  does not. At `r = 0.9`, `T = 10`: Bybit (on top) 100, WhiteBIT (included, `f = 0.05`) 100.05, OKX
+  (unconfirmed, `f = 0.02`) 100.02. `r ≥ 1` never reaches a positive target (`TARGET_UNREACHABLE`).
+- **Network choice** when no network is named: a withdrawal amount by the smallest largest total
+  cost, then the smaller largest debit; a debit by the largest guaranteed credit (the smallest over
+  the scenarios), then the smaller largest debit; a target by the smallest largest debit, then the
+  larger guaranteed credit. A KuCoin network with its fee unknown (a source debit only, with an empty
+  tier fee) ranks after every eligible network with a known fee; among those, the largest guaranteed
+  incoming deposit, then the smaller largest debit. Equal figures keep the order TRC20, BEP20, ERC20,
+  TON. Example: OKX at 0.4 on BEP20 and 1 on TRC20 into WhiteBIT with fixed fees 1.1 and 0 costs 1.5
+  against 1, so TRC20 is chosen.
+- **The sealed calculation.** The plan stores the whole calculation (`calculation`: the inputs, the
+  destination fee's kind, fixed part, rate, asset and basis, every scenario and the extrema), and the
+  prepare result, the card and the status show the destination fee and the credit from it. Both
+  rechecks recompute it from the plan's own amount, fees and fee record and require every stored
+  figure to equal it (`PLAN_FIELDS` otherwise), then apply the fresh fee, memo flag, limits and route
+  to the authorized `W`, never choosing another amount or network. After the approval the stored plan
+  must still be the one the card showed. A plan without the record (written before it existed) is sent
+  only when its figures equal what the contract gives (one expected fee where the fee cannot vary);
+  otherwise prepare again.
+
 ### Address checks
 
 - **EVM** (`BEP20`, `ERC20`): `0x` followed by exactly 40 hex characters. Digits all in lower
@@ -612,10 +657,18 @@ The memo is checked against the network's published flag (OKX, Bitget, KuCoin `n
 `is_tag`; WhiteBIT `is_memo`). Binance, Bybit and MEXC publish no flag, so
 there the address row is the evidence. A flag is read only in the forms its venue documents: OKX
 `needTag` a Boolean, Bitget `needTag` `"true"`/`"false"` (as on its live public row; a JSON boolean
-is read the same), Gate `is_tag` `0`/`1`, KuCoin `needTag` a boolean. A missing flag or any other
-value (`null`, `"FALSE"`, `"1"` on Gate, `0` on OKX) shows neither, so the address holds
-`MEMO_FLAG_UNKNOWN` at the address read, at prepare and in both rechecks; it is never read as "no
-memo". No memo is concluded without such evidence.
+is read the same), Gate `is_tag` `0`/`1`, KuCoin `needTag` a boolean, WhiteBIT `is_memo` a JSON
+boolean. A missing flag or any other value (`null`, `"FALSE"`, `"1"` on Gate, `0` on OKX, `"false"`
+on WhiteBIT) shows neither, so the address holds `MEMO_FLAG_UNKNOWN` at the address read, at prepare
+and in both rechecks; it is never read as "no memo". No memo is concluded without such evidence.
+
+**The flag is bound into the plan.** On these five venues the plan records the normalized flag
+(`recipient.memoFlag`: the venue field and `required` true or false) apart from the memo and from the
+network rule (TON). Both rechecks read it again: a flag that turned from true to false or back, even
+with the same memo, is a new plan (`DESTINATION_RECHECK_FAILED`, `MEMO_FLAG_CHANGED`; before the card
+no card opens, after the approval nothing is sent). Two documented forms of one value (Bitget `"true"`
+and `true`) are the same flag. A memo the row returns while the flag says none is needed is kept, and
+an unchanged flag keeps it.
 
 - **Venues that put the memo field on every address row**: Binance `tag` (its reference example
   shows `"tag": ""`), Bybit `tagDeposit`, Bitget `tag`, KuCoin `memo`, Gate
@@ -626,8 +679,12 @@ memo". No memo is concluded without such evidence.
   field means none when the published flag is false. It holds when the flag is true, on a
   MEXC TON row, which has no flag, and on a WhiteBIT TON address. OKX says each of its fields
   "will not be returned if the currency does not require" it ("Get deposit address"), so a
-  returned OKX memo field that is empty (`""`, `addrEx: {"comment": ""}`) is a required memo that
-  is missing: `MEMO_REQUIRED_MISSING`, whatever `needTag` says.
+  returned OKX memo field that is empty (`""`, `addrEx: {"comment": ""}`, `addrEx: {}`) is a
+  required memo that is missing: `MEMO_REQUIRED_MISSING`, whatever `needTag` says. `addrEx` ("deposit
+  address attachment") is passed on only as `addrEx.comment` (TON's memo, sent as the withdrawal's
+  tag); any other attachment key (`{"payment": "0012"}`, or `comment` with another key) holds
+  `MEMO_ATTACHMENT_UNSUPPORTED` and is never dropped. No `addrEx` at all, with `needTag: false`, is no
+  memo.
 - **MEXC `memo: null`.** MEXC's reference and ccxt's parser comment show address rows with
   `"memo": null`. On MEXC TRC20, BEP20 and ERC20, chains without memos, that `null` means none.
   This exception covers only those three MEXC chains. A MEXC TON row with `memo: null` holds.
@@ -704,7 +761,9 @@ a read is not documented.
   used as a minimum, so Binance publishes none on any chain and `min` is
   [unknown](deposit-minimum.md) (no Fundkit minimum; the 1 USDT recommendation is advice
   only). An unreadable `depositDust` holds (the row is not healthy); a readable one is bound
-  into the plan, and a credit at or below it holds as contrary evidence. `busy: true` holds.
+  into the plan, and a credit at or below it holds as contrary evidence. `busy: true` holds
+  `DESTINATION_BUSY` at the address read, at prepare and in both rechecks, whether or not the row
+  carries a `depositMin`.
   A `depositMin` on the row, if Binance ever supplies one, is enforced instead whatever its
   value; an unreadable one holds. The user may supply the minimum from
   Binance's deposit page as a [per-plan human-read fact](../SKILL.md#per-plan-human-read-facts);
@@ -753,7 +812,8 @@ and a new plan or sheet (verified offline).
 
 - Memo: OKX returns `tag`, `memo` or `pmtId`, or `addrEx` (TON: `addrEx.comment`). Use the
   field the raw row carries, exactly as a string. If `needTag` is true and no memo field is
-  present, hold.
+  present, hold. An empty `addrEx` or one with any key besides `comment` holds
+  ([memo](#memo-absent-versus-empty)).
 - `ctAddr` in the address row is a contract suffix. It must match the end of the reference
   contract, and the currency row's full `ctAddr` must equal it.
 - `to` is the landing wallet: `6` funding, `18` trading. Record it as `Lands in`.
@@ -877,16 +937,20 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   back"). The native tools read `pending_deposit_amount` and WhiteBIT's withdrawable-balance answer
   live, and bound the amount without a rate: [withdrawable USDT](#withdrawable-usdt).
 - **Memo.** WhiteBIT adds `memo` only when the currency needs one ("Memo if currency requires
-  memo"). A TON deposit needs one, so a TON address without a memo holds, as does any chain while
-  `is_memo` is true. A memo is kept exactly, leading zeros included.
+  memo"). `is_memo` must be a JSON boolean, `false` included: missing, `null`, a string (`"false"`)
+  or a number holds `MEMO_FLAG_UNKNOWN`. A TON deposit needs a memo whatever the flag says, so a TON
+  address without one holds, as does any chain while `is_memo` is true. A memo is kept exactly,
+  leading zeros included.
 - **Limits and fees, as WhiteBIT documents them** (docs.whitebit.com: asset-status-list, fee,
   get-cryptocurrency-deposit-address; read 2026-11-29, no page date). WhiteBIT publishes the same
   facts in up to three places, and every one that is present binds:
   - `min`: the public network limit `limits.deposit.<net>.min` ("the minimum applied to a crypto
     deposit on that network"; without network limits, the currency-level `min_deposit`), the fee
     row's `deposit.min_amount` and the address answer's `required.minAmount`. All present must be
-    equal (`READS_DISAGREE`); none: unknown. WhiteBIT says a deposit below the minimum is recorded
-    as uncredited and canceled after 7 days if it stays below.
+    equal (`READS_DISAGREE`); none: unknown. That reconciled minimum binds the conservative credit,
+    as before; the public ones (network limit or `min_deposit`, and `deposit.min_amount`) also bind
+    the smallest incoming deposit before the fee. WhiteBIT says a deposit below the minimum is
+    recorded as uncredited and canceled after 7 days if it stays below.
   - `d`: the fee row's `deposit.fixed` (`null`: "no fixed fee applies") must equal
     `required.fixedFee` (`READS_DISAGREE`); a missing `fixed` or `fixedFee` is not zero
     (`DEPOSIT_FEE_UNKNOWN`). Both flex fees must be present and zero: `deposit.flex` `null` or
@@ -895,8 +959,11 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
     such an object (a string, a list, `{}`) holds `DEPOSIT_FEE_UNKNOWN`.
   - Per-deposit maximum: the smallest of `limits.deposit.<net>.max`, the fee row's
     `deposit.max_amount` (optional: "absence typically indicates no upper limit applies") and
-    `max_deposit` ("0 if unlimited"); `"0"` is none. A credit that could exceed it holds
-    `ABOVE_DEPOSIT_MAX`. `required.maxAmount` is not a cap: WhiteBIT says "Crediting a crypto
+    `max_deposit` ("0 if unlimited"); `"0"` is none. It is a limit on the deposit itself, so it binds
+    the largest incoming amount (what reaches the address before WhiteBIT's fee, in every scenario of
+    the source's fee), not the credit: Bybit withdrawing 40 (fee on top) deposits 40 and, with a fixed
+    fee of 1, credits 39; a cap of 39.5 holds `ABOVE_DEPOSIT_MAX`, 40 and above pass; an OKX
+    withdrawal of 40 (fee 0.02, treatment unconfirmed) deposits 39.98 to 40, so 39.99 holds. `required.maxAmount` is not a cap: WhiteBIT says "Crediting a crypto
     deposit does not check this maximum".
   - As source: `withdraw.fixed` and `withdraw.flex` the same way (`SOURCE_FIELDS` when missing or
     malformed, `FEE_NOT_EXACT` for a percentage), the largest of `withdraw.min_amount`,
@@ -940,22 +1007,27 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   row's `network` string for the chosen chain; do not compare the unified field (verified
   offline: the matching string settles, another chain's string holds).
 - Outbound: an outdated long id in `netWork` (for example `BNB Smart Chain(BEP20)`) holds the
-  withdrawal. MEXC's reference shows `withdrawIntegerMultiple` only in its examples (`null`) and its
-  response table does not list it, so its meaning (a multiple, or a count of decimal places) is not
-  documented, and fundkit asserts neither. ccxt sends the amount unrounded, so fundkit sends only an
-  amount that is a whole multiple of the value, which fits both readings (a whole multiple of a
-  whole number has no decimals). `null`, `0` or a value that is not an exact decimal holds that
-  network only ([outbound table](exchanges.md#outbound-withdraw)).
-  - **Known:** the field appears in MEXC's `capital/config/getall` examples only, as `null`; its
-    response table does not list it; pinned ccxt 4.5.85 does not read it for MEXC (only in response
-    comments), so ccxt applies no MEXC step; Binance's field of the same name is a step
-    (`"0.00000001"`), which says nothing about MEXC.
-  - **Uncertain:** for a fractional value (`0.000001`) only the multiple reading is possible. For a
-    whole number `n` (`1`, `5`, `8`) the readings differ: a multiple of `n`, or `n` decimal places
-    (a step of 10^−n). A multiple of `n` is also a multiple of 10^−n, so fundkit requires the
-    multiple, the stricter reading: an amount that fits only the decimal-places reading (25 with
-    `n = 8`) holds `AMOUNT_STEP`, and a source debit or a target is rounded to a multiple of `n`.
-    This is not relaxed until MEXC documents the field; no limit is loosened on an example.
+  withdrawal. MEXC's official reference for `GET /api/v3/capital/config/getall` ("Query the currency
+  information", <https://www.mexc.com/api-docs/spot-v3/wallet-endpoints/query-the-currency-information>,
+  read 2026-11-29, no page date) lists `withdrawIntegerMultiple` in its response table as "Withdraw
+  amount increment". So the field is the withdrawal amount increment; what is not documented is its
+  encoding. ccxt sends the amount unrounded, so fundkit sends only an amount that is a whole multiple
+  of the value, which fits every encoding (a whole multiple of a whole number has no decimals).
+  `null`, `0` or a value that is not an exact decimal holds that network only
+  ([outbound table](exchanges.md#outbound-withdraw)).
+  - **Known (documented):** the meaning, "Withdraw amount increment" (response table). The same page's
+    examples show `"withdrawIntegerMultiple": "18"` on two token rows (an earlier example showed
+    `null`); pinned ccxt 4.5.85 does not read the field for MEXC (only in response comments), so ccxt
+    applies no MEXC step. Binance's field of the same name is a step (`"0.00000001"`), which says
+    nothing about MEXC.
+  - **Uncertain (the encoding):** MEXC gives no unit or rounding rule. A fractional value
+    (`0.000001`) can only be the increment itself. A whole number `n` (`1`, `8`, the example's `18`)
+    reads either as the increment itself (a multiple of `n`) or as a count of decimal places (an
+    increment of 10^−n; the example's `18` on token rows fits that reading better). A multiple of `n`
+    is also a multiple of 10^−n, so fundkit requires the multiple, the stricter reading: an amount
+    that fits only the decimal-places reading (25 with `n = 8`) holds `AMOUNT_STEP`, and a source
+    debit or a target is rounded to a multiple of `n`. This is not relaxed until MEXC documents the
+    encoding; no limit is loosened on an example.
 - **Key and account facts are never reused.** `GET /api/v3/account` (`canDeposit`, `canWithdraw`)
   and `apiKeyInfo` (`status`, `permissions`) change without the key changing, so the native tools
   read them again on every `fundkit_deposit_address`, every prepare and both rechecks, also within
@@ -990,8 +1062,9 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   zeros included.
 - **Deposit fee.** KuCoin's v3 currency schema has two optional chain fields:
   `depositFeeRate` ("Deposit fee rate (some currencies have this param; the default is
-  empty)") and `depositTierFee` (no description). Use `d = depositFeeRate × amount` only when
-  the rate is a decimal and the tier fee is empty. Absent or empty, a tier fee, or a value that is
+  empty)") and `depositTierFee` (no description). Use `d = ceil(depositFeeRate × N)` on the
+  incoming deposit `N` ([transfer calculation](#transfer-calculation)) only when the rate is a
+  decimal and the tier fee is empty (absent, `null`, `""` or `[]`). Absent or empty, a tier fee, or a value that is
   not a decimal: `d` is unknown; a missing rate does not establish zero. On the live public read of
   2026-11-29 (`GET /api/v3/currencies`) no chain of any currency carries `depositFeeRate` (the
   address still verifies). No KuCoin read fundkit makes returns the account's deposit fee, and no

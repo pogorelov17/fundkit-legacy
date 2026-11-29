@@ -83,8 +83,11 @@ may leave the source, fees included ("send at most 300 from Bybit", "spend 300")
 the largest step-aligned withdrawal whose largest debit stays within it (the amount less the fee
 when the fee is on top or unconfirmed, the amount itself when the fee is included). Pass
 `"credit"` only when the user said how much must arrive ("so that 300 arrive on Binance"):
-fundkit takes the smallest withdrawal whose conservative credit reaches it (solved exactly, also
-when the destination's fee rate is high). Never pick a meaning the user did not state, and never
+fundkit takes the smallest withdrawal whose credit reaches it in every fee scenario (solved
+exactly from the destination fee on the incoming deposit, also when its rate is high). The plan,
+the card and the status show B's deposit fee (known zero, fixed, or a rate on the deposit, as a
+range when A's fee treatment is unconfirmed) and the credit range from the plan's sealed
+calculation; show both as given. Never pick a meaning the user did not state, and never
 reinterpret a plain amount yourself. Omit `amountType` for the default: `null`, a list or another
 name holds `AMOUNT_TYPE_INVALID`, and an argument the tool does not list (`amount_type`) or of
 another type (`amount` as a number) holds `ARGS_INVALID`, both before any read.
@@ -899,9 +902,12 @@ because it passes these gates offline.
    several EVM chains, so chain **and** contract decide together.
 5. Network cost is A's withdrawal fee plus B's deposit fee plus internal transfers. Pick the
    cheapest; on a tie, the faster one. The native `fundkit_transfer_prepare` ranks by the request's
-   own figure (a withdrawal amount: the total cost, debit less credit; a debit: the largest credit;
-   a target: the smallest debit), ranks a network with an unknown destination fee after every known
-   one, keeps the order TRC20, BEP20, ERC20, TON on a tie, and says so in `selection`.
+   own figure, computed per fee scenario ([transfer calculation](references/recipients.md#transfer-calculation)):
+   a withdrawal amount by the smallest largest total cost (A's fee plus B's fee in the worst
+   scenario, never the largest debit less the smallest credit), a debit by the largest guaranteed
+   credit, a target by the smallest largest debit; it ranks a network with an unknown destination fee
+   after every known one, keeps the order TRC20, BEP20, ERC20, TON on a tie, and says so in
+   `selection`.
 
 #### Per-plan human-read facts
 
@@ -994,11 +1000,16 @@ KuCoin's minimum and cap are checked on what reaches its address (`W` when the f
 `W − f` when included, the lower of the two when unconfirmed). These agent procedures, whose
 reconciliation needs an expected `C` ([2.7](#27-reconciliation)), still stop.
 
-| A's fee model | `D` | `C` |
-|---|---|---|
-| on top | `W + f` | `W − d` |
-| deducted from amount | `W` | `W − f − d` |
-| **unconfirmed** (default) | `W` to `W + f` | `W − f − d` to `W − d` |
+| A's fee model | `D` | incoming `N` | `C` |
+|---|---|---|---|
+| on top | `W + f` | `W` | `N − d(N)` |
+| deducted from amount | `W` | `W − f` | `N − d(N)` |
+| **unconfirmed** (default) | `W` to `W + f` | both scenarios: `W` (debit `W + f`) or `W − f` (debit `W`) | `N − d(N)` per scenario |
+
+`d(N)` is B's deposit fee on the incoming deposit: a fixed part plus a rate times `N`, rounded up.
+Work each scenario out on its own and take the bounds afterwards; the total cost of a scenario is
+`f + d(N)`, never the largest `D` less the smallest `C`
+([transfer calculation](references/recipients.md#transfer-calculation)).
 
 Treat the model as unconfirmed until exchange fields or documentation show it directly. With
 an unconfirmed model, require at least `W + f` available, and the lower bound of `C` must be

@@ -135,7 +135,7 @@ verified**, so withdrawals there are manual only.
 | OKX | `chain=USDT-TRC20` | `USDT-BSC` | `USDT-ERC20` | `USDT-TON` | `toAddr=<address>:<memo>` | `{"fee":"<exact f>"}` (sent as `fee`; OKX's current reference lists no such parameter, so the server's use of it is unverified). No `rcvrInfo` is sent: entities that require it hold |
 | Bitget | `chain=TRC20` | `BSC`² | `ERC20` | `TON` | `tag` | native plan: `{"uta":true,"accountType":"funding"}` (Bitget UTA only; `POST /api/v3/account/withdrawal`, debited from the funding account); otherwise `{"uta":true}` or `{"uta":false}` per the verified mode; without it ccxt assumes classic on any probe error |
 | WhiteBIT | `network=` the exact string passed: pass `<NET>` from the `"USDT (<NET>)"` key (`TRC20`, `BEP20`, `ERC20`, `TON`) | | | | `memo` | `{"uniqueId":"fundkit<plan id>"}` on the native plan (ccxt otherwise generates one), sent to the gross `POST /main-account/withdraw`. The contract, entity, key right and allowlist setting come from the operator's [evidence file](recipients.md#operator-evidence) ([WhiteBIT](recipients.md#whitebit)); the withdrawable amount is read live ([withdrawable USDT](recipients.md#withdrawable-usdt)) |
-| MEXC | `netWork=TRX` | `BSC`¹ | `ETH` | `TONCOIN`¹ | `memo` | `{}`; the amount goes out unrounded, so it must be a whole multiple of a valid live `withdrawIntegerMultiple`, whose meaning MEXC does not document (a whole multiple fits it read as a multiple or as decimal places); `null` (as in MEXC's reference example) holds that network only ([steps](#amount-steps)) |
+| MEXC | `netWork=TRX` | `BSC`¹ | `ETH` | `TONCOIN`¹ | `memo` | `{}`; the amount goes out unrounded, so it must be a whole multiple of a valid live `withdrawIntegerMultiple`, MEXC's "Withdraw amount increment" (its encoding is not documented: a whole multiple fits it read as the increment or as decimal places); `null` (as in MEXC's reference example) holds that network only ([steps](#amount-steps)) |
 | KuCoin | `chain=trx` | `bsc` | `eth` | `ton` | `memo` | `{}`; `network` is required, without it the default chain is sent |
 
 The outbound value must match that network's id in A's live response. Otherwise, stop.
@@ -204,7 +204,7 @@ which rounds down.
 | OKX | unchanged | currency step |
 | Bitget | network step | unchanged, as a number |
 | WhiteBIT | currency step | currency step |
-| MEXC | unchanged, as a number; only a whole multiple of a nonnull `withdrawIntegerMultiple` (meaning undocumented), otherwise unknown (hold) | unchanged, as a number |
+| MEXC | unchanged, as a number; only a whole multiple of a nonnull `withdrawIntegerMultiple` ("Withdraw amount increment"; encoding undocumented), otherwise unknown (hold) | unchanged, as a number |
 | KuCoin | network step, then as a number | currency step |
 
 ccxt takes the network step from an exchange field: Binance `withdrawIntegerMultiple`, Bybit
