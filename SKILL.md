@@ -74,7 +74,29 @@ no address: report its `message` as the exact reason.
 Binance`: call `fundkit_transfer_prepare {"from":"bybit","to":"binance","amount":"300"}`
 (pass `network` only if the user named one). USDT only: for any other coin (for example USDC)
 say fundkit does not support it and do not prepare a USDT transfer in its place; the error
-`UNSUPPORTED_COIN` means nothing was read or sent. Then:
+`UNSUPPORTED_COIN` means nothing was read or sent.
+
+**What the amount means (`amountType`).** Without it (or `"withdraw"`), `amount` is the
+withdrawal's own amount argument, as before; the debit and credit follow from the fees
+([2.3](#23-debit-withdraw-amount-and-credit)). Pass `"debit"` only when the user said how much
+may leave the source, fees included ("send at most 300 from Bybit", "spend 300"): fundkit takes
+the largest step-aligned withdrawal whose largest debit stays within it (the amount less the fee
+when the fee is on top or unconfirmed, the amount itself when the fee is included). Pass
+`"credit"` only when the user said how much must arrive ("so that 300 arrive on Binance"):
+fundkit takes the smallest withdrawal whose conservative credit reaches it. Never pick a meaning
+the user did not state, and never reinterpret a plain amount yourself.
+
+**Into KuCoin** (its reads show no deposit fee: no `depositFeeRate`): only a `"debit"` request is
+planned. The plan has the verified address, network, the source's fee and the debit; KuCoin's
+deposit fee and the credit are **unknown** (`credit: "unknown (KuCoin deposit fee unknown)"`, never
+a number and never 0), and KuCoin's published minimum and cap bind the deposit amount that reaches
+its address (`onChain`). A withdrawal amount or a target credit into KuCoin holds
+`DEPOSIT_FEE_UNKNOWN`; when the user's words did not say whether their amount is what leaves the
+source, you may ask that once (do not ask for a fee or any other value). The result's
+`depositFeeNotice` must be in the plan message before the card, in the user's language: in
+Russian exactly "Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена." with the debit,
+the source fee and the route it gives (`depositFeeNotice.ru`), in English `depositFeeNotice.en`.
+Never state an expected credit for such a plan. Then:
 
 - `status: "hold"`: nothing was sent and nothing needs confirming. Tell the user each
   `reasons[].detail` plainly. Do not ask them to look up a value, open a deposit page or change
@@ -93,14 +115,18 @@ say fundkit does not support it and do not prepare a USDT transfer in its place;
   approves or declines on the card. Do not ask for a typed approval in the chat, and never
   answer the card yourself.
 - The confirm result's `status` is final for that plan: `sent` (report `withdrawalId`; the
-  credit still has to arrive), `not-sent` or `rejected` (nothing was sent: say so; reason
+  credit still has to arrive; `credit.status` is `estimated` or `unknown`, `confirmed: false`:
+  never report a credit as received until the destination's deposit record shows it, and for an
+  `unknown` credit plan nothing further from an estimate), `not-sent` or `rejected` (nothing was sent: say so; reason
   `DESTINATION_RECHECK_FAILED` means the destination changed since the plan, so prepare again
   only if the user still wants the transfer), `unknown`
   (do not retry; this plan can never be sent again; reconcile read-only). A plan is sent at
   most once: a repeated confirm, a restart or a timeout never sends again. Anything after the
   credit (for example moving it to another wallet) is a separate request that this
   confirmation did not authorize: say so if relevant and do not do it silently.
-- Changed amount, network or recipient: prepare again; the old plan is not reused.
+- Changed amount, amount meaning, network or recipient: prepare again; the old plan is not reused.
+  A KuCoin fee that became known (or a new minimum or cap) after the plan sends nothing
+  (`DESTINATION_RECHECK_FAILED`); a new plan then shows the known fee and credit.
 
 ### Credentials: one choice, then private cards
 
@@ -954,7 +980,12 @@ Keep three numbers apart:
 Let `f` be A's withdrawal fee (fixed plus percentage, if any) and `d` be B's deposit fee.
 Both must be exact: from a live exchange field or, for `d`, the documented policy in the
 [destination status table](references/recipients.md#status-by-destination-venue).
-Unknown `d`, or sources that disagree: stop.
+Unknown `d`, or sources that disagree: stop. The one exception is the native
+`fundkit_transfer_prepare` into KuCoin with `amountType: "debit"`: `D` is the user's ceiling,
+`W` and `D` follow from A's fee model below, `C` is unknown (never bounded, never 0), and
+KuCoin's minimum and cap are checked on what reaches its address (`W` when the fee is on top,
+`W − f` when included, the lower of the two when unconfirmed). These agent procedures, whose
+reconciliation needs an expected `C` ([2.7](#27-reconciliation)), still stop.
 
 | A's fee model | `D` | `C` |
 |---|---|---|

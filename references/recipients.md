@@ -37,7 +37,7 @@ it for another (Binance.com).
 | Bitget (unified account, UTA) | raw funds-gated UTA address read alone, with the live chain id | v3 `account/info`: `permType`, `permissions`, `ips` | 0, [Bitget article](https://www.bitget.com/support/articles/12560603820706): "Bitget does not charge any fees for deposits." | `minDepositAmount`; absent: unknown | native on all four, BEP20 included ([Bitget](#bitget)); classic accounts and mode transitions: hold in the native tools (a classic account uses the [low-level guide](#bitget-classic-low-level-guide)) |
 | Binance | default row of the address list | `apiRestrictions` flags | 0, [Binance fee page](https://www.binance.com/en/fee/cryptoFee): "Binance does not charge deposit fees." | none published (`depositDust` is not described in Binance's reference, only an example value, so it is never the minimum; unreadable holds, and a credit at or below a readable value is contrary evidence): unknown | native; `min` unknown |
 | MEXC | raw funds-gated address list alone, rows matched by the config row's `network` string | `account`: the key signs, and the account flags `canDeposit` / `canWithdraw` (both bind: `canDeposit` must be `true` for a recipient); key rights from `apiKeyInfo` for this key (`permissions`, `status` `VALID`); IP allowlist from the setup record | 0, [MEXC Learn, 2026-10-20](https://www.mexc.com/learn/article/mexc-fees-explained-complete-trading-futures-withdrawal-fees-guide/1): "MEXC does not charge to receive crypto deposits" (a venue article, not a fee schedule) | no API field (`depositTips` is free text): unknown | native; `min` unknown |
-| KuCoin (classic) | v3 address list | `user/api-key`: `permission`, `isMaster` | live `depositFeeRate` × amount when it is a decimal and `depositTierFee` is empty; absent (the live public read of 2026-11-29 carries neither field on any of the four USDT chains; on 2026-11-25 both were `null`), a tier fee (undocumented semantics) or a non-decimal: unknown. No KuCoin read fundkit makes shows this account's deposit fee ([KuCoin](#kucoin)) | `depositMinSize`; `null` (KuCoin's unset value) or absent: unknown | address native; `d` hold while the fields are empty; UTA: hold |
+| KuCoin (classic) | v3 address list | `user/api-key`: `permission`, `isMaster` | live `depositFeeRate` × amount when it is a decimal and `depositTierFee` is empty; absent (the live public read of 2026-11-29 carries neither field on any of the four USDT chains; on 2026-11-25 both were `null`), a tier fee (undocumented semantics) or a non-decimal: unknown. No KuCoin read fundkit makes shows this account's deposit fee ([KuCoin](#kucoin)) | `depositMinSize`; `null` (KuCoin's unset value) or absent: unknown | address native; with the rate unset, a source debit (`amountType: "debit"`) plans with `d` and the credit unknown, a withdrawal amount or a target credit holds; tier fee or non-decimal: hold; UTA: hold |
 | WhiteBIT | address object for the requested network (may provision, [below](#provisioning-reads)) | none in ccxt 4.5.85 | the public fee row's `deposit.fixed` (`null`: none) equal to the address answer's `required.fixedFee`; both flex fees present and zero ([WhiteBIT](#whitebit)) | every published one, equal: `limits.deposit.<net>.min` (or `min_deposit` without network limits), the fee row's `deposit.min_amount`, `required.minAmount`; none: unknown | conditional: the native tools read the address, memo, fees and minimum, and take the contract pin and the entity line from the operator's [evidence file](#operator-evidence) (EEA and Turkey hold); without them: hold |
 | Gate | `multichain_addresses` row (may provision, [below](#provisioning-reads)) | `account/detail`: `ip_whitelist`, `key.mode` (no permission fields) | `withdraw_status.deposit`, documented as "Deposit fee" (currency-level; there is no per-chain deposit-fee field) | top-level `min_deposit_amount` counts only when the unfiltered list has exactly one row, for the chosen chain, eligible ([Gate](#gate)); otherwise unknown (a credit below a currency-level value is contrary evidence) | native; `min` unknown unless single-chain |
 
@@ -70,8 +70,9 @@ rules (not a measured result):
   `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`. The agent procedures (no native tools) still use the
   [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui) in WhiteBIT's UI.
 - Into Binance, MEXC and Gate (multi-chain address response) the minimum is unknown: the plan
-  carries the 1 USDT recommendation, not a check. Into KuCoin the deposit fee holds the route: no
-  KuCoin read fundkit makes shows the account's deposit fee ([KuCoin](#kucoin)).
+  carries the 1 USDT recommendation, not a check. Into KuCoin no read fundkit makes shows the
+  account's deposit fee ([KuCoin](#kucoin)): the native tool plans only a source debit there, with
+  the fee and credit unknown; a withdrawal amount or a target credit holds.
 - Network: Bitget sources use TON (Bitget BEP20 outbound holds), Gate sources avoid TON
   (withdrawals disabled in the live public read of 2026-11-25); the rest use BEP20 as the
   cheapest network.
@@ -939,15 +940,34 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   `depositFeeRate` ("Deposit fee rate (some currencies have this param; the default is
   empty)") and `depositTierFee` (no description). Use `d = depositFeeRate × amount` only when
   the rate is a decimal and the tier fee is empty. Absent or empty, a tier fee, or a value that is
-  not a decimal: `d` is unknown and the route holds `DEPOSIT_FEE_UNKNOWN`; a missing rate does not
-  establish zero. On the live public read of 2026-11-29 (`GET /api/v3/currencies`) no chain of any
-  currency carries `depositFeeRate`, so every route into KuCoin holds there (the address still
-  verifies). No KuCoin read fundkit makes returns the account's deposit fee, and no venue
-  statement that fixes it for every entity was found: an entity-specific term (for example
+  not a decimal: `d` is unknown; a missing rate does not establish zero. On the live public read of
+  2026-11-29 (`GET /api/v3/currencies`) no chain of any currency carries `depositFeeRate` (the
+  address still verifies). No KuCoin read fundkit makes returns the account's deposit fee, and no
+  venue statement that fixes it for every entity was found: an entity-specific term (for example
   KuCoin Australia's) is not taken for another entity, and fundkit takes no per-transfer value for
-  it. The route plans once KuCoin's own read answers a decimal rate for the chain. Verified
-  offline: rate `0` with no tier fee settles; a tier fee holds. KuCoin UTA accounts were not
-  verified: hold.
+  it, and requires no fee page.
+- **Unknown fee, source debit only** (owner rule, 2026-11-29). With the rate unset (absent, `null`
+  or `""`) and no tier fee, `destination` answers `depositFee.status: "unknown"` (no value, no rate,
+  never 0) instead of holding. `fundkit_transfer_prepare` then plans only `amountType: "debit"`: the
+  source's fee, fee model and the debit within the ceiling are exact; the plan records `credit:
+  {status: "unknown", min: null, max: null}`, `onChain` (the deposit reaching the address before
+  KuCoin's fee) and `depositFeeNotice` (English and Russian: "Комиссия KuCoin неизвестна. Сумма
+  зачисления не подтверждена." with the debit, the source fee and the route), shown in the chat
+  before the card, on the card, in the result and in the status. A withdrawal amount (the default)
+  or a target credit (`"credit"`) holds `DEPOSIT_FEE_UNKNOWN`. A tier fee, a rate that is set but not
+  an exact decimal string (a JSON number included), and any unrelated failure hold as before.
+- **Thresholds on the deposit amount.** KuCoin's `depositMinSize` ("Minimum deposit amount") and
+  `maxDeposit` ("Maximum amount of single deposit") are read as limits on the deposit amount, which
+  KuCoin's deposit records keep apart from the fee (`GET /api/v1/deposits`: `amount` "Deposit
+  amount", `fee` "Fees charged for deposit"; account spec, read 2026-11-29). With the fee unknown,
+  the deposit amount that could reach the address (`W` when the source's fee is on top, `W − f`
+  when included, the lower of the two when unconfirmed) must reach the minimum (`BELOW_DEPOSIT_MIN`,
+  inclusive) and the largest must stay within the cap (`ABOVE_DEPOSIT_MAX`); a malformed one holds.
+  With a known rate the conservative credit is checked, as before.
+- **Rechecks.** Before the card and after the approval, a fee that became known (or unknown), a
+  tier fee, a changed minimum or cap, or any other destination change sends nothing
+  (`DESTINATION_RECHECK_FAILED`); a new prepare then plans with the known fee. Verified offline:
+  rate `0` with no tier fee settles; a tier fee holds. KuCoin UTA accounts were not verified: hold.
 
 ## Gate
 

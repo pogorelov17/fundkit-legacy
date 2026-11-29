@@ -94,7 +94,13 @@ English, so the agent shows the plan in your language in the chat just before th
 
 - either a **hold** with the exact reason and nothing sent, never a request to look something up;
 - or a **plan**: route, network, amount, fee, what leaves A and what arrives on B, the recipient
-  and memo read from B's own account, and an expiry;
+  and memo read from B's own account, and an expiry. The amount is the withdrawal amount unless
+  the request says it is the most that may leave A (`amountType: "debit"`) or the least that
+  must arrive on B (`"credit"`);
+- into KuCoin, whose reads show no deposit fee, only a source debit is planned: the debit, A's
+  fee and the verified route are exact, and KuCoin's fee and the credit are shown as unknown
+  ("Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена.") in the plan, on the card and
+  in the status; a withdrawal amount or a target credit into KuCoin holds;
 - then **one confirmation card** with every plan field, the plan id and its hash. Approve sends
   exactly one withdrawal. Decline, closing the card or no answer sends nothing. A plan is never
   sent twice, whatever is repeated or restarted, and anything after the credit is a separate
@@ -253,7 +259,8 @@ exchange are in [`exchanges.md`](references/exchanges.md) and
   minimum is [unknown](references/deposit-minimum.md) and the plan carries the 1 USDT
   recommendation, not a check; you may add B's own minimum from its deposit page for that plan
   ([per-plan human-read fact](SKILL.md#per-plan-human-read-facts)). Where B documents no deposit
-  fee (KuCoin while its fields are empty), the route holds. The minimum rule in these
+  fee (KuCoin while its fields are empty), the route holds in these agent procedures (their
+  reconciliation needs an expected credit); the native tool plans it from a source debit only. The minimum rule in these
   flows is an agent procedure that has not been re-run as a test.
 - **Funding ↔ trading/margin** on one exchange.
 - **Hyperliquid**: watch-only margin and position checks by public address.

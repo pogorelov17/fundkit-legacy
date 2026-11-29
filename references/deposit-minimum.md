@@ -65,6 +65,13 @@ minimum for this network. Fundkit recommends depositing at least 1 USDT.`
    idempotency, the address-only QR (independent of any amount), and reconciliation against the
    expected `C`.
 
+**KuCoin with its deposit fee unknown** (a source-debit plan, the only one planned there): `C` is
+unknown, so the rule applies to the deposit amount that reaches KuCoin's address before its fee,
+the amount KuCoin's `depositMinSize` ("Minimum deposit amount") names: its lower bound must be
+positive and reach a published minimum, and its upper bound must stay within `maxDeposit`. No
+credit bound is assumed and the credit is never shown as 0
+([KuCoin](recipients.md#kucoin)).
+
 Binance `depositDust` is compared only with the plan's own `C_min`. It is bound into the plan
 (a change makes the plan stale) and is never shown as the minimum.
 
