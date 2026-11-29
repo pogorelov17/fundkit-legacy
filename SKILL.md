@@ -407,9 +407,14 @@ every session profile, and so do the key checks, the setup record and the rules.
   that, also where a key check happens to show one, and never ask for another identity proof in
   its place. `fundkit_write` takes no `uid` (an older caller's is ignored). Read `venueScope` and
   surface its restrictions to the user (WhiteBIT: no key read, so its key rights come from the
-  setup record, and as a source its available amount is not visible, so an API withdrawal plan
-  still holds; Gate and MEXC: key rights from the setup record; Gate and WhiteBIT provisioning
-  reads need the session's `--allow-provisioning`, `PROVISIONING_NOT_AUTHORIZED` otherwise).
+  setup record, and for the native tools from the operator's evidence file; Gate: its key read
+  shows no permissions, so its rights come from the setup record (native tools: its evidence
+  file); MEXC: the key's own rights come from `apiKeyInfo` for this key, `canDeposit` /
+  `canWithdraw` from `GET /api/v3/account` are the account's flags; Bitget: classic accounts
+  through the [low-level guide](references/recipients.md#bitget-classic-low-level-guide) (v2
+  `authorities`), unified accounts (UTA) also through the native tools (v3 `permissions`); Gate and
+  WhiteBIT provisioning reads need the session's `--allow-provisioning`,
+  `PROVISIONING_NOT_AUTHORIZED` otherwise).
 - The registration name is `fundkit/<alias>`. `configPath` and `journal` are what
   `get_safety_status` reports, and the setup record must name them for a money-moving role.
 - `list_accounts` shows `credentials: []` on a session profile because the key comes from
@@ -508,9 +513,10 @@ For each server involved:
    "read-only" unless the check shows that, and never ask the operator for a separate read-only
    key or to remove rights from a key. A source profile that will withdraw must show the
    withdrawal right (the exchange refuses a withdrawal without it). Where the venue has no
-   such read (WhiteBIT), or its reads show no key permissions (Gate; MEXC, whose `canWithdraw`
-   is an account flag, not a key right), the setup record's key-rights line stands behind the
-   scope: say so. The deposit-only profile keeps `dryRun: true` in `list_accounts`, also when
+   such read (WhiteBIT), or its reads show no key permissions (Gate), the setup record's
+   key-rights line stands behind the scope: say so. MEXC's `GET /api/v3/account` shows the
+   account's flags (`canDeposit`, `canWithdraw`), not the key's rights; the key's rights are in
+   `GET /api/v3/apiKeyInfo` for this key (`permissions`, `status`): report both. The deposit-only profile keeps `dryRun: true` in `list_accounts`, also when
    a separate settlement registration for B exists. `dryRun: false` on it is a stop.
 5. Tell the user which profiles are read-only, which have `funds: "live"` and with what cap,
    and whether the native form is available. Every money-moving server needs

@@ -110,9 +110,10 @@ English, so the agent shows the plan in your language in the chat just before th
 > 0.5 USDT included, as long as every other read of that exchange is verified and healthy. The
 > rule is the same for all eight exchanges, for transfers and for top-ups from any wallet.
 > fundkit is USDT only: any other coin is refused. A minimum the exchange publishes, 0
-> included, is enforced. A malformed or contradicted one holds, and a native plan with an
-> unknown minimum is read again before the card and after the approval
-> ([rule](references/deposit-minimum.md)).
+> included, is enforced. A malformed or contradicted one holds
+> ([rule](references/deposit-minimum.md)). Every native plan reads both exchanges again before
+> the card and after the approval, right before the withdrawal; any change or failed read sends
+> nothing ([rechecks](references/recipients.md#native-tools-by-venue)).
 
 ## Quick start
 
