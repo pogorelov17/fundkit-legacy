@@ -431,7 +431,7 @@ def gate_set_addresses(fixtures: dict, rows: list[dict], **top) -> None:
     }
     for code in CODES:
         match = [
-            row for row in rows if row["chain"] == IDS["gate"][code] and str(row["obtain_failed"]) == "0"
+            row for row in rows if row["chain"] == IDS["gate"][code] and str(row.get("obtain_failed")) == "0"
         ]
         key = params_key("call_read_method", "fetchDepositAddress", {"network": code})
         if match:

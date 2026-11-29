@@ -1373,6 +1373,36 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertEqual({line["method"] for line in lines}, {"GET"})
         self.assertEqual(self.posts(), [])
 
+    def test_real_gate_parser_rejection_of_a_failed_row_is_the_only_cross_check_exception(self):
+        """Round 15: the pinned parser's rejection of another entry Gate marks obtain_failed "1" lets the
+        raw row stand alone; the same rejection of an entry without that marker holds."""
+        path = "/api/v4/wallet/deposit_address"
+        base = real_venue_answers.gate()[path]
+        failed = {**base["multichain_addresses"][0], "chain": "TRX", "address": "", "obtain_failed": "1"}
+        unmarked = {key: value for key, value in failed.items() if key != "obtain_failed"}
+        host = self.host()
+        for name, extra, verified in (
+            ('marked "1"', failed, True),
+            ("marker missing", unmarked, False),
+            ('marked "0"', {**failed, "obtain_failed": "0"}, False),
+        ):
+            with self.subTest(case=name):
+                rows = [row for row in base["multichain_addresses"] if row["chain"] != "TRX"] + [extra]
+                self.set_answer("gate", path, {**base, "multichain_addresses": rows})
+                body, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": "gate", "network": "BEP20"}, timeout=180
+                )
+                if verified:
+                    self.assertFalse(is_error, body)
+                    self.assertEqual(body["address"], venue_address("gate", "BEP20"))
+                    self.assertNotIn("fetchDepositAddress", body["source"]["reads"])
+                else:
+                    self.assertTrue(is_error, body)
+                    self.assertEqual(body["error"], "EXCHANGE_ERROR", body)
+                    self.assertIn("gate address is undefined", body["message"], body)
+                    self.assertIsNone(body["address"])
+        self.assertEqual(self.posts(), [])
+
     # ----------------------------------------------------------------- the shared final recheck
 
     def restore_answers(self) -> None:

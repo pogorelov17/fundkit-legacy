@@ -522,8 +522,14 @@ class VenueRecipientHoldTests(VenueTestCase):
             rows.append({**gate_address_row("TRC20"), "address": "", "obtain_failed": 1})
             gate_set_addresses(f, rows)
             for code in CODES:
+                # ccxt-mcp 0.1.3's answer to ccxt 4.5.85's InvalidAddress for that entry (round 15: only
+                # this exact rejection of a row marked obtain_failed 1 lets the raw row stand alone).
                 f[params_key("call_read_method", "fetchDepositAddress", {"network": code})] = {
-                    "__error": {"code": "INVALID_ADDRESS", "message": "gate address is invalid"}
+                    "__error": {
+                        "code": "EXCHANGE_ERROR",
+                        "type": "InvalidAddress",
+                        "message": "gate address is undefined",
+                    }
                 }
 
         self.set_venue("gate", change)
