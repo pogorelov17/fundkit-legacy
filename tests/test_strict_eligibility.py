@@ -39,6 +39,7 @@ from tests.venue_fixtures import (
     kucoin_currency_key,
     kucoin_quota_key,
     mexc_key_info,
+    whitebit_address_key,
     whitebit_allowlist_entry,
     whitebit_asset,
     whitebit_fee_row,
@@ -540,4 +541,76 @@ class BitgetAccountModeTests(BindingTestCase):
         for source, destination in (("bitget", "okx"), ("okx", "bitget")):
             body = self.prepare(source, destination, network="TON")
             self.assertEqual(body.get("status"), "ready", body)
+        self.assert_nothing_sent()
+
+
+class WhiteBitDepositMinimumTests(BindingTestCase):
+    """WhiteBIT names a deposit minimum in two documented places; either one binds, they must agree."""
+
+    def minimums(self, *, required, listed) -> None:
+        def change(fixtures):
+            for code in ("TRC20", "BEP20", "ERC20", "TON"):
+                req = fixtures[whitebit_address_key(code)]["info"]["required"]
+                if required is None:
+                    req.pop("minAmount", None)
+                else:
+                    req["minAmount"] = required
+                fixtures[WHITEBIT_FEES][f"USDT ({code})"]["deposit"]["min_amount"] = listed
+
+        self.set_venue("whitebit", change)
+        self.fresh_host()
+
+    def test_public_minimum_binds_when_the_address_answer_names_none(self):
+        self.minimums(required=None, listed="100")
+        body = self.prepare("okx", "whitebit", network="BEP20")
+        self.assertEqual(body.get("status"), "hold", body)
+        self.assertEqual([r["code"] for r in body["reasons"]], ["BELOW_DEPOSIT_MIN"], body)
+        body = self.prepare("okx", "whitebit", network="BEP20", amount="150")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.assertEqual(body["plan"]["destinationMinimum"], "100")
+        address, _ = self.address("whitebit", "BEP20")
+        self.assertEqual(address["depositMinimum"]["venueMinimum"], "100", address)
+        self.assert_nothing_sent()
+
+    def test_address_minimum_binds_when_the_public_row_names_none(self):
+        self.minimums(required="100", listed=None)
+        body = self.prepare("okx", "whitebit", network="BEP20")
+        self.assertEqual([r["code"] for r in body["reasons"]], ["BELOW_DEPOSIT_MIN"], body)
+        self.assert_nothing_sent()
+
+    def test_two_different_minimums_hold(self):
+        self.minimums(required="1", listed="100")
+        body = self.prepare("okx", "whitebit", network="BEP20", amount="150")
+        self.assertEqual(body.get("status"), "hold", body)
+        self.assertEqual([r["code"] for r in body["reasons"]], ["READS_DISAGREE"], body)
+        self.assert_nothing_sent()
+
+    def test_equal_minimums_settle(self):
+        self.minimums(required="1", listed="1")
+        body = self.prepare("okx", "whitebit", network="BEP20")
+        self.assertEqual(body.get("status"), "ready", body)
+        self.assert_nothing_sent()
+
+
+class WhiteBitJurisdictionTests(BindingTestCase):
+    """The entity line's jurisdiction must be an assigned ISO 3166-1 alpha-2 code outside the EEA and TR."""
+
+    def test_unassigned_or_user_assigned_codes_hold_both_ways(self):
+        for jurisdiction in ("ZZ", "XK", "AA", "QM", "XA", "AB", "EU", "UK"):
+            with self.subTest(jurisdiction=jurisdiction):
+                self.set_evidence("whitebit", lambda d, j=jurisdiction: d["entity"].update(jurisdiction=j))
+                for source, destination in (("whitebit", "okx"), ("okx", "whitebit")):
+                    body = self.prepare(source, destination, network="BEP20")
+                    self.assertEqual(body.get("status"), "hold", body)
+                    self.assertEqual([r["code"] for r in body["reasons"]], ["ENTITY_UNKNOWN"], body)
+                body, _ = self.address("whitebit", "BEP20")
+                self.assertEqual(body.get("error"), "ENTITY_UNKNOWN", body)
+        self.assert_nothing_sent()
+
+    def test_assigned_codes_outside_the_restricted_area_settle(self):
+        for jurisdiction, status in (("UA", "ready"), ("GB", "ready"), ("DE", "hold"), ("TR", "hold")):
+            with self.subTest(jurisdiction=jurisdiction):
+                self.set_evidence("whitebit", lambda d, j=jurisdiction: d["entity"].update(jurisdiction=j))
+                body = self.prepare("okx", "whitebit", network="BEP20")
+                self.assertEqual(body.get("status"), status, body)
         self.assert_nothing_sent()
