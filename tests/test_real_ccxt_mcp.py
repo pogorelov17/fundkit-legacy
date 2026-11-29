@@ -14,10 +14,8 @@ import hashlib
 import itertools
 import json
 import os
-import socket
 import subprocess
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -317,90 +315,6 @@ class RealPlanFormTests(RealCcxtMcpTests):
 
     test_real_server_end_to_end = None
 
-    def register_plan(self, plan_id: str, recipient: str, amount: int = 25) -> dict:
-        alias = f"bybit-{plan_id.lower()}"
-        args = {
-            "account": alias,
-            "code": "USDT",
-            "amount": amount,
-            "address": recipient,
-            "network": "BEP20",
-            "params": {"accountType": "FUND"},
-        }
-        expires = int(time.time() * 1000) + 600_000
-        body = {
-            "planId": plan_id,
-            "version": 1,
-            "createdAt": "2026-11-26T00:00:00.000Z",
-            "expiresAt": "2026-11-26T00:10:00.000Z",
-            "expiresAtMs": expires,
-            "from": "bybit",
-            "to": "binance",
-            "coin": "USDT",
-            "network": {
-                "code": "BEP20",
-                "label": "BNB Smart Chain (BEP20)",
-                "chainId": 56,
-                "contract": "0x55d398326f99059fF775485246999027B3197955",
-                "venueId": "BSC",
-                "sourceId": "BSC",
-                "destinationId": "BSC",
-            },
-            "amount": str(amount),
-            "fee": {"value": "0.3", "asset": "USDT", "model": "on top", "fields": "test"},
-            "debit": {"min": "25.3", "max": "25.3"},
-            "credit": {"min": str(amount), "max": str(amount)},
-            "sourceWallet": {"wallet": "funding", "available": "100"},
-            "recipient": {
-                "address": recipient,
-                "memo": None,
-                "readFrom": "binance-dst",
-                "reads": [],
-                "lands": "Spot",
-                "readAt": "2026-11-26T00:00:00Z",
-            },
-            "destination": {
-                "depositMin": "1",
-                "depositFee": {"value": "0", "source": "test"},
-                "inboundCap": None,
-            },
-            "sourceKey": {},
-            "args": args,
-            "argsHash": digest(args),
-            "cap": amount,
-            "readsFrom": {"source": "bybit-src", "destination": "binance-dst"},
-            "exchangeMayReject": "test",
-            "onward": "test",
-        }
-        plan = {**body, "hash": digest(body)}
-        plans = self.home / ".local" / "state" / "fundkit" / "plans"
-        plans.mkdir(parents=True, exist_ok=True)
-        (plans / f"{plan_id}.json").write_text(json.dumps(plan))
-        with socket.socket(socket.AF_UNIX) as control:
-            control.connect(str(self.run_dir / "session.sock"))
-            stream = control.makefile("rw")
-            stream.write(json.dumps({"t": "hello", "id": 1, "host": "test"}) + "\n")
-            stream.write(
-                json.dumps(
-                    {
-                        "t": "plan-register",
-                        "id": 2,
-                        "plan": {
-                            "planId": plan_id,
-                            "exchange": "bybit",
-                            "argsHash": plan["argsHash"],
-                            "cap": amount,
-                            "expiresAt": expires,
-                        },
-                    }
-                )
-                + "\n"
-            )
-            stream.flush()
-            replies = [json.loads(stream.readline()) for _ in range(2)]
-        self.assertEqual(replies[1]["t"], "plan-registered", replies)
-        return plan
-
     def unlock_from_card(self) -> None:
         path = t3_secret_file(self.tmp, TOKEN)
         result = subprocess.run(
@@ -433,11 +347,15 @@ class RealPlanFormTests(RealCcxtMcpTests):
         self.unlock_from_card()
 
         recipient = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"
-        for decision, plan_id in (("decline", "FK-AAAAAAAA"), ("approve", "FK-BBBBBBBB")):
+        for decision in ("decline", "approve"):
             with self.subTest(decision=decision):
-                self.register_plan(plan_id, recipient)
                 host = T3Host(self.host_env, decisions=[decision])
                 self.hosts.append(host)
+                # A plan prepared from live reads: every plan is evaluated again before its card, the way
+                # prepare evaluated it (a hand-written plan record no longer reaches a card).
+                plan, _, _ = host.tool_full("fundkit_transfer_prepare", TEN_TO_BINANCE, timeout=120)
+                self.assertEqual(plan["status"], "ready", plan)
+                plan_id = plan["planId"]
                 body, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": plan_id}, timeout=120)
                 # The real server's form matched the plan and became exactly one card.
                 self.assertEqual(host.auto_cancelled, [])
@@ -1376,3 +1294,143 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 # fundkit's own scoped read (ccxt's fetchBalance also reads asset/balances unscoped).
                 self.assertIn(query, [line["query"] for line in lines])
         self.assertEqual(self.posts(), [])
+
+    # ----------------------------------------------------------------- the shared final recheck
+
+    def restore_answers(self) -> None:
+        (self.home / "recorder-venues.json").write_text(json.dumps(real_venue_answers.all_answers()))
+
+    def okx_currencies(self, **fields) -> dict:
+        answer = real_venue_answers.okx()["/api/v5/asset/currencies"]
+        for row in answer["data"]:
+            if row["chain"] == "USDT-BSC":
+                row.update(fields)
+        return answer
+
+    def test_real_read_failures_before_the_withdrawal_are_a_definite_not_sent(self):
+        """A rate-limited OKX read before the card or after the approval: not-sent, no second card,
+        no POST, the same answer on a retry, and the broker keeps serving."""
+        rate_limited = {"__throw": "RateLimitExceeded", "message": "okx 50011 Too Many Requests"}
+        paths = ("/api/v5/asset/currencies", "/api/v5/asset/balances")
+
+        def failing(path):
+            def while_open(_params):
+                self.set_answer("okx", path, rate_limited)
+                return "approve"
+
+            return while_open
+
+        # One host for every case (its cards are consumed only by the cases that reach a card).
+        host = self.host(decisions=[failing(path) for path in paths])
+        route = {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"}
+        for path in paths:
+            for when in ("before the card", "after the approval"):
+                with self.subTest(path=path, when=when):
+                    self.restore_answers()
+                    cards = len(host.cards)
+                    body, _, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+                    self.assertEqual(body.get("status"), "ready", body)
+                    if when == "before the card":
+                        self.set_answer("okx", path, rate_limited)
+                    result, is_error, _ = host.tool_full(
+                        "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                    )
+                    self.assertFalse(is_error, result)
+                    self.assertEqual(
+                        (result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result
+                    )
+                    self.assertEqual(result["when"], when, result)
+                    self.assertTrue(result["detail"].startswith("RATE_LIMITED"), result)
+                    shown = 0 if when == "before the card" else 1
+                    self.assertEqual(len(host.cards) - cards, shown)
+                    again, _, _ = host.tool_full(
+                        "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                    )
+                    self.assertEqual((again["status"], again.get("duplicate")), ("not-sent", True), again)
+                    self.assertEqual(len(host.cards) - cards, shown)
+                    # The broker still serves the host: a new plan prepares once the venue answers again.
+                    self.restore_answers()
+                    fresh, _, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+                    self.assertEqual(fresh.get("status"), "ready", fresh)
+        self.assertEqual(self.posts(), [])
+
+    def test_real_changes_while_the_card_is_open_send_nothing(self):
+        mexc_frozen = {**real_venue_answers.mexc()["/api/v3/apiKeyInfo"], "status": "FROZEN"}
+        mexc_account = {**real_venue_answers.mexc()["/api/v3/account"], "canDeposit": False}
+        kucoin_currency = real_venue_answers.kucoin()["/api/v3/currencies/USDT"]
+        for chain in kucoin_currency["data"]["chains"]:
+            chain["maxDeposit"] = "1"
+        cases = {
+            "OKX burningFeeRate 0.1": (
+                "okx",
+                "binance",
+                ("okx", "/api/v5/asset/currencies", self.okx_currencies(burningFeeRate="0.1")),
+                ("SOURCE_RECHECK_FAILED", "FEE_NOT_EXACT"),
+            ),
+            "OKX maxWd 1": (
+                "okx",
+                "binance",
+                ("okx", "/api/v5/asset/currencies", self.okx_currencies(maxWd="1")),
+                ("SOURCE_RECHECK_FAILED", "ABOVE_WITHDRAW_MAX"),
+            ),
+            "MEXC key FROZEN": (
+                "mexc",
+                "okx",
+                ("mexc", "/api/v3/apiKeyInfo", mexc_frozen),
+                ("SOURCE_RECHECK_FAILED", "SOURCE_KEY_CANNOT_WITHDRAW"),
+            ),
+            "KuCoin maxDeposit 1": (
+                "okx",
+                "kucoin",
+                ("kucoin", "/api/v3/currencies/USDT", kucoin_currency),
+                ("DESTINATION_RECHECK_FAILED", "ABOVE_DEPOSIT_MAX"),
+            ),
+            "MEXC canDeposit false": (
+                "okx",
+                "mexc",
+                ("mexc", "/api/v3/account", mexc_account),
+                ("DESTINATION_RECHECK_FAILED", "DEPOSIT_DISABLED"),
+            ),
+        }
+
+        def changing(venue, path, answer):
+            def while_open(_params):
+                self.set_answer(venue, path, answer)
+                return "approve"
+
+            return while_open
+
+        decisions = [changing(*change) for _, _, change, _ in cases.values()] + ["approve"]
+        host = self.host(decisions=decisions)
+        for name, (source, destination, _, (reason, inner)) in cases.items():
+            with self.subTest(case=name):
+                self.restore_answers()
+                cards = len(host.cards)
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                self.assertEqual(body.get("status"), "ready", body)
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                )
+                self.assertEqual((result["status"], result["reason"]), ("not-sent", reason), result)
+                self.assertEqual(result["when"], "after the approval", result)
+                self.assertIn(inner, result["detail"], result)
+                self.assertEqual(len(host.cards) - cards, 1)
+        self.assertEqual(self.posts(), [])
+        # Unchanged, the same route still reaches the withdrawal, which the recorder refuses: that is an
+        # unknown outcome, never reported as not-sent.
+        self.restore_answers()
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "kucoin", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertEqual(body.get("status"), "ready", body)
+        result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
+        self.assertEqual(
+            [(line["method"], line["path"]) for line in self.posts()], [("POST", "/api/v5/asset/withdrawal")]
+        )

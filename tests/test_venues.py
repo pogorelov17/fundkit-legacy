@@ -1615,9 +1615,13 @@ class ConditionalDispatchTests(VenueTestCase):
                 )
                 self.assertEqual(result["status"], "sent", result)
                 if source == "whitebit":
-                    # Read again through the plan profile: before the card and after the approval.
+                    # The whole source is read again through the plan profile (the narrowed public lists,
+                    # then the amount reads): before the card and after the approval.
                     again = [c["args"]["read"] for c in self.calls("fundkit_typed_read")[reads_before:]]
-                    self.assertEqual(again, ["mainBalance", "withdrawableBalance", "mainBalance"] * 2)
+                    self.assertEqual(
+                        again,
+                        ["usdtAsset", "usdtFees", "mainBalance", "withdrawableBalance", "mainBalance"] * 2,
+                    )
                 stored = json.loads(
                     (self.home / f".local/state/fundkit/plans/{body['planId']}.json").read_text()
                 )
