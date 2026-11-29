@@ -77,6 +77,53 @@ class BindingTestCase(VenueTestCase):
         return result
 
 
+class EvidenceImportDisplayTests(BindingTestCase):
+    """S4: before the operator types the code, the import shows every material fact fundkit would take
+    as true, and never a credential or an escape sequence."""
+
+    def test_import_shows_the_material_facts_and_scrubs_secrets(self):
+        entries = [
+            {"network": "BEP20", "address": address("okx", "BEP20")},
+            {"network": "TON", "address": address("okx", "TON"), "memo": "0048"},
+        ]
+        api_key = DOPPLER_CONFIG["WHITEBIT_APIKEY"]
+
+        def change(record):
+            record["key"]["addressAllowlist"] = {"enabled": True, "entries": entries}
+            record["key"]["apiSecret"] = "do-not-print-this-secret-value"
+            record["entity"]["source"] = api_key  # the API key pasted where a source belongs
+            record["contracts"][0]["source"] = "explorer \u001b[31mred\u001b[0m \u202eevil"
+            record["note"] = "free text fundkit does not read"
+
+        self.set_evidence("whitebit", change, imported=False)
+        text = self.import_evidence("whitebit")
+        pin = self.evidence["whitebit"]["accounts"][0]["contracts"][0]
+        for expected in (
+            "entity: WhiteBIT.com, jurisdiction UA",
+            "key: withdraw true",
+            "withdrawal allowlist: on, 2 entries",
+            f"BEP20 {address('okx', 'BEP20')}",
+            f"TON {address('okx', 'TON')} memo 0048",
+            f"{pin['network']} {pin['direction']}: {pin['contract']}, explorer https://",
+            "contracts: 8 pin(s)",
+            "not read by fundkit (values not shown): note",
+            "accounts[0].key.apiSecret looks like a credential",
+            "[redacted: this is the API key the session holds]",
+        ):
+            self.assertIn(expected, text)
+        self.assertNotIn("do-not-print-this-secret-value", text)
+        self.assertNotIn(api_key, text)
+        self.assertNotIn("\u001b[31m", text)
+        self.assertNotIn("\u202e", text)
+        self.assertIn("Imported for this session", text)
+
+    def test_gate_import_shows_the_key_right_and_account(self):
+        self.set_evidence("gate", lambda d: d["key"].update(withdraw=False), imported=False)
+        text = self.import_evidence("gate")
+        self.assertIn("key: withdraw false (Gate API key management page", text)
+        self.assertIn("account Gate, id 1667201533", text)
+
+
 class EvidenceBindingTests(BindingTestCase):
     def test_fingerprint_command_names_the_connected_keys_without_their_values(self):
         for venue in ("whitebit", "gate"):
