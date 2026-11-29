@@ -22,10 +22,10 @@ user's language and keeps the approval keywords (`APPROVE`, `WITHDRAW`) in Engli
   native forms. Where B publishes no deposit minimum (Binance, MEXC, multi-chain Gate), the
   minimum is [unknown](deposit-minimum.md): the agent says "Destination deposit minimum
   unknown. Fundkit recommends depositing at least 1 USDT." and asks nothing about it (it is not
-  a check); you may instead add B's own minimum from its deposit page. Where
-  B's deposit fee has no documented source (KuCoin), you may add it. Either value is a
+  a check); you may instead add B's own minimum from its deposit page. That value is a
   [per-plan human-read fact](../SKILL.md#per-plan-human-read-facts) with its read time, and the
-  agent asks you to read it again just before the withdrawal.
+  agent asks you to read it again just before the withdrawal. Where B's deposit fee has no
+  documented source (KuCoin while its fields are empty), the route holds.
 
 ## Native requests (fundkit server connected; T3 Code first)
 

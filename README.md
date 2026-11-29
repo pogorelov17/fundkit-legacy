@@ -251,9 +251,9 @@ exchange are in [`exchanges.md`](references/exchanges.md) and
   host's native form, after the operator's one-time
   [setup record](references/security.md#setup-record). Where B publishes no deposit minimum, the
   minimum is [unknown](references/deposit-minimum.md) and the plan carries the 1 USDT
-  recommendation, not a check. Where B documents no deposit fee, the route holds unless you
-  supply that value from B's deposit page for that plan
-  ([per-plan human-read fact](SKILL.md#per-plan-human-read-facts)). The minimum rule in these
+  recommendation, not a check; you may add B's own minimum from its deposit page for that plan
+  ([per-plan human-read fact](SKILL.md#per-plan-human-read-facts)). Where B documents no deposit
+  fee (KuCoin while its fields are empty), the route holds. The minimum rule in these
   flows is an agent procedure that has not been re-run as a test.
 - **Funding ↔ trading/margin** on one exchange.
 - **Hyperliquid**: watch-only margin and position checks by public address.

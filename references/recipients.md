@@ -22,8 +22,9 @@ on the conservative credit, inclusive. A `min` field that is present but not an 
 or contrary evidence, holds. "Native" means the agent reads every recipient field itself (the read still relies on the
 profile's setup-record lines: [prerequisites by route](#prerequisites-by-route)). "Hold" means
 the route needs a fact that no live field or official source supplies, so the agent stops. For
-B's minimum or deposit fee the user may choose to supply that one value as a
-[per-plan human-read fact](../SKILL.md#per-plan-human-read-facts). A field counts only if the venue documents it, or if the
+B's minimum the agent procedures (never the native tools) let the user choose to supply that one
+value as a [per-plan human-read fact](../SKILL.md#per-plan-human-read-facts); a deposit fee is never
+taken that way. A field counts only if the venue documents it, or if the
 live field's own name states its meaning (basis "live field"). The agent never derives a field
 from another field or from the address format. A source must be specific to the account's
 entity: a value documented for one entity of a venue (for example Binance TH) does not establish
@@ -36,8 +37,8 @@ it for another (Binance.com).
 | Bitget (unified account, UTA) | raw funds-gated UTA address read alone, with the live chain id | v3 `account/info`: `permType`, `permissions`, `ips` | 0, [Bitget article](https://www.bitget.com/support/articles/12560603820706): "Bitget does not charge any fees for deposits." | `minDepositAmount`; absent: unknown | native on all four, BEP20 included ([Bitget](#bitget)); classic accounts and mode transitions: hold in the native tools (a classic account uses the [low-level guide](#bitget-classic-low-level-guide)) |
 | Binance | default row of the address list | `apiRestrictions` flags | 0, [Binance fee page](https://www.binance.com/en/fee/cryptoFee): "Binance does not charge deposit fees." | none published (`depositDust` is not described in Binance's reference, only an example value, so it is never the minimum; unreadable holds, and a credit at or below a readable value is contrary evidence): unknown | native; `min` unknown |
 | MEXC | raw funds-gated address list alone, rows matched by the config row's `network` string | `account`: the key signs, and the account flags `canDeposit` / `canWithdraw` (both bind: `canDeposit` must be `true` for a recipient); key rights from `apiKeyInfo` for this key (`permissions`, `status` `VALID`); IP allowlist from the setup record | 0, [MEXC Learn, 2026-10-20](https://www.mexc.com/learn/article/mexc-fees-explained-complete-trading-futures-withdrawal-fees-guide/1): "MEXC does not charge to receive crypto deposits" (a venue article, not a fee schedule) | no API field (`depositTips` is free text): unknown | native; `min` unknown |
-| KuCoin (classic) | v3 address list | `user/api-key`: `permission`, `isMaster` | live `depositFeeRate` × amount when it is a decimal and `depositTierFee` is empty; absent (both empty, as on the live read of 2026-11-25), a tier fee (undocumented semantics) or a non-decimal: unknown. KuCoin's fee pages say part of their content is outdated, and no entity-specific deposit-fee statement was found | `depositMinSize`; `null` (KuCoin's unset value) or absent: unknown | address native; `d` hold while the fields are empty; UTA: hold |
-| WhiteBIT | address object for the requested network (may provision, [below](#provisioning-reads)) | none in ccxt 4.5.85 | `required.fixedFee` (a nonzero `required.flexFee` holds) in the same response | `required.minAmount`, equal to the fee row's `deposit.min_amount` when both exist; absent: unknown | conditional: the native tools read the address, memo, fees and minimum, and take the contract pin and the entity line from the operator's [evidence file](#operator-evidence) (EEA and Turkey hold); without them: hold |
+| KuCoin (classic) | v3 address list | `user/api-key`: `permission`, `isMaster` | live `depositFeeRate` × amount when it is a decimal and `depositTierFee` is empty; absent (the live public read of 2026-11-29 carries neither field on any of the four USDT chains; on 2026-11-25 both were `null`), a tier fee (undocumented semantics) or a non-decimal: unknown. No KuCoin read fundkit makes shows this account's deposit fee ([KuCoin](#kucoin)) | `depositMinSize`; `null` (KuCoin's unset value) or absent: unknown | address native; `d` hold while the fields are empty; UTA: hold |
+| WhiteBIT | address object for the requested network (may provision, [below](#provisioning-reads)) | none in ccxt 4.5.85 | the public fee row's `deposit.fixed` (`null`: none) equal to the address answer's `required.fixedFee`; both flex fees present and zero ([WhiteBIT](#whitebit)) | every published one, equal: `limits.deposit.<net>.min` (or `min_deposit` without network limits), the fee row's `deposit.min_amount`, `required.minAmount`; none: unknown | conditional: the native tools read the address, memo, fees and minimum, and take the contract pin and the entity line from the operator's [evidence file](#operator-evidence) (EEA and Turkey hold); without them: hold |
 | Gate | `multichain_addresses` row (may provision, [below](#provisioning-reads)) | `account/detail`: `ip_whitelist`, `key.mode` (no permission fields) | `withdraw_status.deposit`, documented as "Deposit fee" (currency-level; there is no per-chain deposit-fee field) | top-level `min_deposit_amount` counts only when the unfiltered list has exactly one row, for the chosen chain, eligible ([Gate](#gate)); otherwise unknown (a credit below a currency-level value is contrary evidence) | native; `min` unknown unless single-chain |
 
 Network ids for Bitget, KuCoin, Gate and WhiteBIT were also compared with their keyless public
@@ -69,8 +70,8 @@ rules (not a measured result):
   `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`. The agent procedures (no native tools) still use the
   [manual withdrawal sheet](../SKILL.md#29-manual-withdrawal-in-exchange-as-ui) in WhiteBIT's UI.
 - Into Binance, MEXC and Gate (multi-chain address response) the minimum is unknown: the plan
-  carries the 1 USDT recommendation, not a check. Into KuCoin the deposit fee holds the route
-  unless the user supplies it as a per-plan human-read fact.
+  carries the 1 USDT recommendation, not a check. Into KuCoin the deposit fee holds the route: no
+  KuCoin read fundkit makes shows the account's deposit fee ([KuCoin](#kucoin)).
 - Network: Bitget sources use TON (Bitget BEP20 outbound holds), Gate sources avoid TON
   (withdrawals disabled in the live public read of 2026-11-25); the rest use BEP20 as the
   cheapest network.
@@ -93,11 +94,11 @@ pinned ccxt-mcp 0.1.3 / ccxt 4.5.85 for the reads and the withdrawal it builds
 |---|---|---|
 | Binance, Bybit | unchanged ([Binance](#binance), [Bybit](#bybit)) | unchanged |
 | OKX | key check `perm` has `read_only`; `asset/currencies` row for the chain (`ccy` USDT, full `ctAddr`, `canDep`, `depQuotaFixed` exactly the documented `""` ("Return empty string if there is no deposit limit"; a limit holds `INBOUND_CAP`, a missing field or another type `INBOUND_CAP_UNREADABLE`, never "no limit")); gated `fetchDepositAddress` and raw `asset/deposit-address`: no row for another `ccy`, exactly one `selected` row for the chain, `ctAddr` suffix, one memo field (`tag`/`memo`/`pmtId`/`addrEx.comment`), equal in both reads; `min` `minDep`, `d` 0 | `perm` has `withdraw`; `canWd`, exact `fee`, `burningFeeRate` the documented `""` of OKX's example or zero (missing or `null`: `SOURCE_FIELDS`), `minWd`, `maxWd` a decimal (OKX documents no empty value: missing, `""` or `null` hold `SOURCE_FIELDS`), step from `wdTickSz`; the 24 h quota: `wdQuota` and `usedWdQuota` are USD, both must be decimal strings (`WITHDRAW_QUOTA_UNREADABLE`), and the debit must fit the remaining quota through OKX's own USD valuation, never as one USD per USDT: one USDT is worth at most `asset-valuation?ccy=USD` `details.funding` / funding `availBal` (`asset/balances?ccy=USDT`, read before and after, equal), or `account/balance?ccy=USDT` `eqUsd` / `eq` when the trading account holds USDT, the smaller of the two, every printed figure moved one unit of its last digit the unsafe way (above it: `WITHDRAW_QUOTA_UNPROVEN`; the plan shows `withdrawQuota`); before the card and again after the approval, right before the withdrawal, the plan profile reads the currency row, funding USDT and valuation again: changed `wdQuota`/`usedWdQuota` (`WITHDRAW_QUOTA_CHANGED`) or `fee` (`FEE_CHANGED`), `canWd` off, a failed read, a debit above the funding `availBal` or above the re-derived bound send nothing (`SOURCE_RECHECK_FAILED`, no second card); funding `fetchBalance`; `params {"fee": "<f>"}` |
-| Bitget (unified account, UTA) | account mode: a successful GET `/api/v3/account/settings` (`code` `00000`) with `accountMode` `unified` or `hybrid`; `upgrading` or `switching` (a transition) holds `ACCOUNT_MODE_UNSUPPORTED`; any failed read, whatever its code or wording (an `AUTH_FAILED`, a "Classic Account mode" or "Unified Account mode" sentence, a permission error, a timeout), another code, or any other `accountMode` holds `ACCOUNT_MODE_UNREADABLE`: Bitget documents no positive answer for a classic account, so a classic account never plans, and a failure is never taken as a mode (pinned ccxt itself reads any failed settings call as classic); coin row chain (contract, `rechargeable`, `needTag`); raw UTA `account/deposit-address` with the live id (`BEP20`): `code` `00000`, `coin` USDT, `chain` the same name in either case (Bitget's example answers `erc20`; `bsc` is not `BEP20`), `tag` present (`null` means none, and holds where `needTag` is true); `min` `minDepositAmount`, `d` 0 | key `permissions` (v3 `account/info`) must contain `withdraw` on a `read-and-write` key (a list without it: `SOURCE_KEY_CANNOT_WITHDRAW`; no list, or `withdraw` on a `read-only` key: `SOURCE_KEY_RIGHT_UNKNOWN`; a list without `uta_mgt`: `KEY_CANNOT_READ`); same mode read; BEP20 holds (`OUTBOUND_CHAIN_UNVERIFIED`: ccxt sends `chain=BSC`); `withdrawable`, `extraWithdrawFee` 0, `withdrawFee`, `minWithdrawAmount`, step from `withdrawMinScale` and `withdrawStep`; funding USDT from `account/funding-assets?coin=USDT` `available` (no row: 0; two rows or no decimal: unreadable); `params {"uta": true, "accountType": "funding"}` (ccxt builds `POST /api/v3/account/withdrawal`, debited from the funding account only) |
-| Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | the key read has no permission fields, so the withdrawal right is the `key` line of the operator's [evidence file](#operator-evidence), in the record bound to this key whose `binding.account.id` is the `user_id` this key check shows (`readiness: conditional`; missing, stale, unsafe, not imported, bound to another key or another user ID: `SOURCE_KEY_RIGHT_UNKNOWN`, with `evidence` naming why; `withdraw: false`: `SOURCE_KEY_CANNOT_WITHDRAW`); `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance; the recipient must be exactly one row of `GET /wallet/saved_address?currency=USDT&chain=<id>` (`privateWalletGetSavedAddress`) with `currency` USDT, that `chain`, the address character for character and `tag` equal to the memo, `verified` `"1"` (`RECIPIENT_NOT_WHITELISTED`, `RECIPIENT_NOT_VERIFIED`, `AMBIGUOUS_ROWS`, `WHITELIST_UNREADABLE`), read again on the plan profile before the card and after the approval (`SOURCE_RECHECK_FAILED`) |
-| KuCoin (classic) | account mode `selfAccountMode` must be `CLASSIC` (`utaPrivateGetAccountMode`); key `permission` has `General`; v3 currency chain (contract, `isDepositEnabled`, `needTag`); v3 address: exactly one row, `chainId`, `currency` USDT, full contract, `expirationDate` 0, `memo` present; `min` `depositMinSize` (`null`: unknown); `d` = `depositFeeRate` × amount only with a decimal rate and an empty `depositTierFee`, else `DEPOSIT_FEE_UNKNOWN` (the live shape of 2026-11-25 has both `null`, so routes into KuCoin hold there; the address is still shown); a chain `maxDeposit` bounds every possible credit (`ABOVE_DEPOSIT_MAX`; KuCoin documents it for the Lightning Network only, but a cap it names is never ignored) | mode `CLASSIC`; `permission` has `Withdrawal`; `isWithdrawEnabled`, `withdrawFeeRate` 0, `withdrawalMinFee`, `withdrawalMinSize`, `maxWithdraw`, step from `withdrawPrecision`; main balance; the signed `GET /api/v1/withdrawals/quotas?currency=USDT&chain=<chainId>` (`privateGetWithdrawalsQuotas`): `currency` USDT, `chain` the chain name, `isWithdrawEnabled: true` (else `WITHDRAW_DISABLED`), `availableAmount` bounds the debit (`INSUFFICIENT_BALANCE`), `remainAmount` the amount (`ABOVE_WITHDRAW_MAX`), `withdrawMinFee` equal to the coin row's fee (`FEE_NOT_EXACT`), the larger `withdrawMinSize` and step from `precision`; a failed or off-schema read holds `SOURCE_FIELDS` |
-| MEXC | the account flag `canDeposit` from the key check (`GET /api/v3/account`) must be `true` (`false`: `DEPOSIT_DISABLED`; missing or not a boolean: `ACCOUNT_DEPOSIT_UNKNOWN`); config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | key right from GET `/api/v3/apiKeyInfo` (`spotPrivateGetApiKeyInfo`): the session adds this profile's own `accessKey`; an entry is about this key only when every identity field it carries (`apikey` or `accessKey`) is that key (it arrives redacted, `[redacted:apiKey]`), and exactly one such entry decides, in either shape and also inside a list; its `status` must be MEXC's documented `VALID` (exactly) and its `remainingValidity` a documented value, `-999` (permanent) or a whole number of days above 0 (a number, or a decimal string of one), and its `permissions` must contain `SPOT_WITHDRAW_WRITE`; a list without it, `status` `DELETE` or `FROZEN`, a `remainingValidity` of 0 (expired), or the account flag `canWithdraw: false` holds `SOURCE_KEY_CANNOT_WITHDRAW` (a `canWithdraw` other than `true` never grants: `SOURCE_KEY_RIGHT_UNKNOWN`); any other status (`1`, `NORMAL`, `valid`, …), a missing, fractional or other negative `remainingValidity`, and a failed, foreign, mixed-identity, ambiguous or permission-less answer hold `SOURCE_KEY_RIGHT_UNKNOWN`; a foreign key is never repeated in an answer; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`, step `withdrawIntegerMultiple` (`null`: `SOURCE_FIELDS`); spot balance |
-| WhiteBIT (conditional) | [evidence file](#operator-evidence) first, before credentials and before the address read: entity `WhiteBIT.com` outside the EEA and Turkey, a fresh `deposit` contract pin for the network equal to the reference contract; public `assets` (`can_deposit`, `networks.deposits`, `is_memo`) and `fee` row `USDT (<NET>)` (`ticker`, `is_depositable`), both through the typed reads `usdtAsset` and `usdtFees`, which narrow the full lists to USDT inside the profile process before ccxt-mcp serializes them (its 80000-character result budget would otherwise replace a long list with a truncation marker); provisioning read `fetchDepositAddress {network}` (`--allow-provisioning whitebit`): `account.address`, `account.memo` (TON, or `is_memo: true`: required), unified and raw equal; `d` `required.fixedFee` (nonzero `flexFee`: `DEPOSIT_FEE_UNKNOWN`), `required.maxAmount` 0, `min` from both documented places, `required.minAmount` and the public fee row's `deposit.min_amount`: either one alone binds, both must agree (`READS_DISAGREE`) | one-time enrollment facts from the [evidence file](#operator-evidence) (the record bound to this key and role, from a file the operator imported): entity, a fresh `withdraw` contract pin, `key.withdraw: true`; `can_withdraw`, `networks.withdraws`, `is_withdrawal` and `is_api_withdrawal`, `withdraw.fixed` (nonzero `flex`: `FEE_NOT_EXACT`), `min_amount`, `max_amount` (0: none), step from `currency_precision`; the withdrawable USDT read live by `fundkit_typed_read` (main balance, withdrawable balance, main balance again) and bounded without a rate ([withdrawable USDT](#withdrawable-usdt): `INSUFFICIENT_BALANCE`, `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`, `WITHDRAWABLE_UNREADABLE`, `READS_DISAGREE`), read again before the card and after the approval (`SOURCE_RECHECK_FAILED`); fee model `included` (ccxt sends the gross `/main-account/withdraw`); `params {"uniqueId": "fundkit<plan id>"}`, reconciled read-only by that id |
+| Bitget (unified account, UTA) | account mode: a successful GET `/api/v3/account/settings` (`code` `00000`) with `accountMode` `unified` or `hybrid`; `upgrading` or `switching` (a transition) holds `ACCOUNT_MODE_UNSUPPORTED`; any failed read, whatever its code or wording (an `AUTH_FAILED`, a "Classic Account mode" or "Unified Account mode" sentence, a permission error, a timeout), another code, or any other `accountMode` holds `ACCOUNT_MODE_UNREADABLE`: Bitget documents no positive answer for a classic account, so a classic account never plans, and a failure is never taken as a mode (pinned ccxt itself reads any failed settings call as classic); coin row chain (contract, `rechargeable`, `needTag`); raw UTA `account/deposit-address` with the live id (`BEP20`): `code` `00000`, `coin` USDT, `chain` the same name in either case (Bitget's example answers `erc20`; `bsc` is not `BEP20`), `tag` present (`null` means none, and holds where `needTag` is true); `min` `minDepositAmount`, `d` 0 | key `permissions` (v3 `account/info`) must contain `withdraw` on a `read-and-write` key (a list without it: `SOURCE_KEY_CANNOT_WITHDRAW`; no list, or `withdraw` on a `read-only` key: `SOURCE_KEY_RIGHT_UNKNOWN`; a list without `uta_mgt`: `KEY_CANNOT_READ`); same mode read; BEP20 holds (`OUTBOUND_CHAIN_UNVERIFIED`: ccxt sends `chain=BSC`); `withdrawable`, `extraWithdrawFee` present and 0, `withdrawFee`, `minWithdrawAmount`, step from `withdrawMinScale` and `withdrawStep` (present; `"0"`: the scale step); a row without `extraWithdrawFee` or `withdrawStep` holds `SOURCE_FIELDS`, never zero; funding USDT from `account/funding-assets?coin=USDT` `available` (no row: 0; two rows or no decimal: unreadable); `params {"uta": true, "accountType": "funding"}` (ccxt builds `POST /api/v3/account/withdrawal`, debited from the funding account only) |
+| Gate | provisioning read (`--allow-provisioning gate` on the session, else `PROVISIONING_NOT_AUTHORIZED` before the address read); `currency_chains` row (contract, `is_disabled`/`is_deposit_disabled` 0, `is_tag`); `deposit_address` `currency` USDT, exactly one row for the chain, eligible, `payment_id` present; ccxt's read must agree, or fail only because another entry failed; `d` `withdraw_status.deposit` (missing: `DEPOSIT_FEE_UNKNOWN`); `min` [as above](#gate) | the key read has no permission fields, so the withdrawal right is the `key` line of the operator's [evidence file](#operator-evidence), in the record bound to this key whose `binding.account.id` is the `user_id` this key check shows (`readiness: conditional`; missing, stale, unsafe, not imported, bound to another key or another user ID: `SOURCE_KEY_RIGHT_UNKNOWN`, with `evidence` naming why; `withdraw: false`: `SOURCE_KEY_CANNOT_WITHDRAW`); `is_withdraw_disabled` 0 (TON: 1 in the live shape), `withdraw_fix_on_chains`, `withdraw_percent_on_chains` 0%, the larger minimum, `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, step 0.0001 and the chain `decimal`; spot balance; the recipient must be exactly one row, across every page, of `GET /wallet/saved_address?currency=USDT&chain=<id>&limit=100&page=<n>` (`privateWalletGetSavedAddress`; Gate answers at most 100 per page and no total, so pages are read from 1 until one is shorter than 100, at most 50) with `currency` USDT, that `chain`, the address character for character and `tag` equal to the memo, `verified` `"1"` (`RECIPIENT_NOT_WHITELISTED`, `RECIPIENT_NOT_VERIFIED`; the entry on two pages, or twice: `AMBIGUOUS_ROWS`; a failed or off-schema page, or no last page: `WHITELIST_UNREADABLE`), read again, every page, on the plan profile before the card and after the approval (`SOURCE_RECHECK_FAILED`) |
+| KuCoin (classic) | account mode `selfAccountMode` must be `CLASSIC` (`utaPrivateGetAccountMode`); key `permission` has `General`; v3 currency chain (contract, `isDepositEnabled`, `needTag`: a required boolean of KuCoin's schema, so missing, `null` or a string holds `MEMO_FLAG_UNKNOWN`, never "no memo"); v3 address: exactly one row, `chainId`, `currency` USDT, full contract, `expirationDate` 0, `memo` present (`""`: none; held where `needTag` is true, as on the live TON row); `min` `depositMinSize` (`null`: unknown); `d` = `depositFeeRate` × amount only with a decimal rate and an empty `depositTierFee`, else `DEPOSIT_FEE_UNKNOWN` (the live public read of 2026-11-29 carries neither field, so routes into KuCoin hold there; the address is still shown); `maxDeposit` is optional ("only applicable to Lightning Network"; absent, `null` or `""`: none), and a value it does carry bounds every possible credit (`ABOVE_DEPOSIT_MAX`) | mode `CLASSIC`; `permission` has `Withdrawal`; `isWithdrawEnabled`, `withdrawFeeRate` 0, `withdrawalMinFee`, `withdrawalMinSize`, `maxWithdraw` (optional in KuCoin's schema: absent or `null` is no chain maximum, a value binds), step from `withdrawPrecision`; main balance; the signed `GET /api/v1/withdrawals/quotas?currency=USDT&chain=<chainId>` (`privateGetWithdrawalsQuotas`): `currency` USDT, `chain` the chain name, `isWithdrawEnabled: true` (else `WITHDRAW_DISABLED`), `availableAmount` bounds the debit (`INSUFFICIENT_BALANCE`), `remainAmount` the amount (`ABOVE_WITHDRAW_MAX`), `withdrawMinFee` equal to the coin row's fee (`FEE_NOT_EXACT`), the larger `withdrawMinSize` and step from `precision`; a failed or off-schema read holds `SOURCE_FIELDS` |
+| MEXC | the account flag `canDeposit` from the key check (`GET /api/v3/account`) must be `true` (`false`: `DEPOSIT_DISABLED`; missing or not a boolean: `ACCOUNT_DEPOSIT_UNKNOWN`); config row by `netWork` (`TRX`, `BSC`, `ETH`, `TONCOIN`; a long id is no row), its `network` string, `contract`, `depositEnable`; raw `capital/deposit/address` asked for that string: every row `coin` USDT and that `network`, exactly one; `memo: null` means none on TRC20, BEP20 and ERC20, TON needs a nonempty memo; `min` unknown, `d` 0 | key right from GET `/api/v3/apiKeyInfo` (`spotPrivateGetApiKeyInfo`): the session adds this profile's own `accessKey`; an entry is about this key only when every identity field it carries (`apikey` or `accessKey`) is that key (it arrives redacted, `[redacted:apiKey]`), and exactly one such entry decides, in either shape and also inside a list; its `status` must be MEXC's documented `VALID` (exactly) and its `remainingValidity` a documented value, `-999` (permanent) or a whole number of days above 0 (a number, or a decimal string of one), and its `permissions` must contain `SPOT_WITHDRAW_WRITE`; a list without it, `status` `DELETE` or `FROZEN`, a `remainingValidity` of 0 (expired), or the account flag `canWithdraw: false` holds `SOURCE_KEY_CANNOT_WITHDRAW` (a `canWithdraw` other than `true` never grants: `SOURCE_KEY_RIGHT_UNKNOWN`); any other status (`1`, `NORMAL`, `valid`, …), a missing, fractional or other negative `remainingValidity`, and a failed, foreign, mixed-identity, ambiguous or permission-less answer hold `SOURCE_KEY_RIGHT_UNKNOWN`; a foreign key is never repeated in an answer; `withdrawEnable`, `withdrawFee`, `withdrawMin`, `withdrawMax`; `withdrawIntegerMultiple`, which MEXC's reference shows only in examples (`null`) and never explains: the amount must be a whole multiple of it, which fits it read either as a multiple or as a count of decimal places (`AMOUNT_STEP`; `null`, `0` or not an exact decimal: `SOURCE_FIELDS`); spot balance; the key check (account flags and `apiKeyInfo`) is read again on every address, prepare and recheck, never reused from an earlier call |
+| WhiteBIT (conditional) | [evidence file](#operator-evidence) first, before credentials and before the address read: entity `WhiteBIT.com` outside the EEA and Turkey, a fresh `deposit` contract pin for the network equal to the reference contract; public `assets` (`can_deposit`, `networks.deposits`, `is_memo`) and `fee` row `USDT (<NET>)` (`ticker`, `is_depositable`), both through the typed reads `usdtAsset` and `usdtFees`, which narrow the full lists to USDT inside the profile process before ccxt-mcp serializes them (its 80000-character result budget would otherwise replace a long list with a truncation marker); provisioning read `fetchDepositAddress {network}` (`--allow-provisioning whitebit`): `account.address`, `account.memo` (TON, or `is_memo: true`: required), unified and raw equal; `d` the fixed fee both answers publish: the fee row's `deposit.fixed` (`null`: none) must equal `required.fixedFee` (`READS_DISAGREE`), and both flex fees (`deposit.flex`, `null` or `{percent, min_fee, max_fee}`; `required.flexFee` `{percent, minFee, maxFee}`, the maximum optional) must be zero (a percentage, a missing fee field or a malformed flex object: `DEPOSIT_FEE_UNKNOWN`); `min` from every place WhiteBIT publishes one, all equal (`READS_DISAGREE`): `limits.deposit.<net>.min` (or `min_deposit` without network limits), the fee row's `deposit.min_amount`, `required.minAmount`; the per-deposit maximum is the smallest public one, `limits.deposit.<net>.max`, the fee row's `deposit.max_amount` (optional) and `max_deposit` (`"0"`: none), against the largest possible credit (`ABOVE_DEPOSIT_MAX`); `required.maxAmount` is not a cap ("Crediting a crypto deposit does not check this maximum") | one-time enrollment facts from the [evidence file](#operator-evidence) (the record bound to this key and role, from a file the operator imported): entity, a fresh `withdraw` contract pin, `key.withdraw: true`; `can_withdraw`, `networks.withdraws`, `is_withdrawal` and `is_api_withdrawal`, `withdraw.fixed` (present; `null`: none), `withdraw.flex` (present; `null` or zero; a percentage: `FEE_NOT_EXACT`; malformed: `SOURCE_FIELDS`), the largest published minimum (`withdraw.min_amount`, `limits.withdraw.<net>.min`, `min_withdraw`; none: `SOURCE_FIELDS`), the smallest published maximum (`withdraw.max_amount`, optional, `limits.withdraw.<net>.max`, `max_withdraw`; absent or `"0"`: none), step from `currency_precision`; the withdrawable USDT read live by `fundkit_typed_read` (main balance, withdrawable balance, main balance again) and bounded without a rate ([withdrawable USDT](#withdrawable-usdt): `INSUFFICIENT_BALANCE`, `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`, `WITHDRAWABLE_UNREADABLE`, `READS_DISAGREE`), read again before the card and after the approval (`SOURCE_RECHECK_FAILED`); fee model `included` (ccxt sends the gross `/main-account/withdraw`); `params {"uniqueId": "fundkit<plan id>"}`, reconciled read-only by that id |
 
 **Rechecks before sending (all eight venues, one shared check).** `fundkit_transfer_confirm` evaluates
 the plan again the way `fundkit_transfer_prepare` did, twice: before the card, and after the human's
@@ -106,16 +107,19 @@ approval right before the withdrawal is submitted. In this order:
 1. the operator evidence of both accounts (where the plan relies on it);
 2. the source key's state and withdrawal right (its key check, on the plan profile: for example a MEXC
    key that became `FROZEN`, or a failed `apiKeyInfo` read; before the card the key check runs first,
-   since Gate's evidence record is matched to the user ID it shows);
+   since Gate's evidence record is matched to the user ID it shows). A key check that carries account
+   state or operator evidence (MEXC, Gate, WhiteBIT) is also read again on every address and prepare in
+   the same host, never reused;
 3. the whole source through the plan profile: the network row (withdrawals enabled, fee and fee model
    unchanged, `minWd`/`maxWd`, step, OKX `burningFeeRate`), the wallet funds, quotas (OKX's USD quota
    bound and its unchanged `wdQuota`/`usedWdQuota`, KuCoin's withdrawal quota), the venue's own amount
    reads (WhiteBIT's withdrawable USDT) and the route check on the plan's recipient (Gate's verified
-   saved address, WhiteBIT's allowlist);
+   saved address, every page of the book again, WhiteBIT's allowlist);
 4. the whole destination through a deposit-only profile: key check (MEXC `canDeposit`), recipient and
    memo unchanged, deposits enabled, the same minimum, uninterpreted fields and deposit fee, the
-   venue's own inbound-cap holds (OKX `depQuotaFixed`, WhiteBIT `required.maxAmount`, Bybit
-   `batchReleaseLimit`) and any per-deposit cap (KuCoin `maxDeposit`) against the largest possible credit.
+   venue's own inbound-cap holds (OKX `depQuotaFixed`, Bybit `batchReleaseLimit`) and any per-deposit
+   cap (KuCoin `maxDeposit`, WhiteBIT's public network, fee-row and asset maxima) against the largest
+   possible credit.
 
 Any change, failed read (a rate limit included) or a recheck that takes longer than 15 s sends
 nothing: `not-sent` with `SOURCE_RECHECK_FAILED` or `DESTINATION_RECHECK_FAILED` (or the evidence
@@ -126,15 +130,28 @@ an error from the submitted withdrawal itself can be `unknown`. A key check that
 (a rate limit, a network error) is such a failed read on both rechecks; a key the read shows unable to
 withdraw keeps its own code (`SOURCE_KEY_CANNOT_WITHDRAW`, `SOURCE_KEY_RIGHT_UNKNOWN`) before the card.
 
-**Missing is not none.** A withdrawal maximum, fee rate or deposit cap counts as "none" only in the
-value the venue documents for none, never because the field is absent from the answer: OKX
-`burningFeeRate` `""` (its example) or zero and `depQuotaFixed` `""`; KuCoin `maxWithdraw` and
-`maxDeposit` `null` (its examples); WhiteBIT `withdraw.max_amount` and `required.maxAmount` `0`. A
-field that is missing, at prepare or at either recheck, holds (`SOURCE_FIELDS`, or
-`DESTINATION_FIELD_UNREADABLE` for a deposit cap) and is never "no limit": OKX `maxWd` and
-`burningFeeRate`, Binance `withdrawMax`, Bybit `remainAmount` and `withdrawPercentageFee`, Gate
-`withdraw_eachtime_limit` and `withdraw_day_limit_remain`, KuCoin `withdrawFeeRate`, `maxWithdraw` and
-`maxDeposit`, MEXC `withdrawMax`, WhiteBIT `withdraw.max_amount` and `required.maxAmount`.
+**Missing is not none.** A withdrawal maximum, fee or fee rate, or deposit cap counts as "none" only
+where the venue documents what none is, never because a field it always answers is absent:
+
+- documented none values: OKX `burningFeeRate` `""` (its example) or zero and `depQuotaFixed` `""`;
+  Bybit `withdrawMax` `"-1"` ("-1 indicates no limit"); KuCoin `maxWithdraw` and `maxDeposit` `null`;
+  WhiteBIT `fixed` / `flex` `null` on the public fee rows ("`null` if no fixed / flexible fee applies")
+  and a maximum of `"0"` ("0 if unlimited"); Bitget `withdrawStep` `"0"`;
+- documented optional fields, whose absence is none: KuCoin `maxWithdraw` and `maxDeposit` (not in
+  the schema's required list; `maxDeposit` "only applicable to Lightning Network"), WhiteBIT's fee-row
+  `max_amount` ("absence typically indicates no upper limit applies"), the flex maximum fee and the
+  per-network `limits` (other published maxima still bind);
+- everything else that is missing, at prepare or at either recheck, holds (`SOURCE_FIELDS`, or
+  `DEPOSIT_FEE_UNKNOWN` / `DESTINATION_FIELD_UNREADABLE` on the destination) and is never "no limit"
+  or "no fee": OKX `maxWd` and `burningFeeRate`, Binance `withdrawMax`, Bybit `withdrawMax` and
+  `withdrawPercentageFee`, Bitget `extraWithdrawFee` and `withdrawStep`, Gate
+  `withdraw_eachtime_limit` and `withdraw_day_limit_remain`, KuCoin `withdrawFeeRate` and `needTag`
+  (`MEMO_FLAG_UNKNOWN`), MEXC `withdrawMax`, WhiteBIT `withdraw.fixed`, `withdraw.flex`,
+  `deposit.fixed`, `deposit.flex`, `required.fixedFee` and `required.flexFee`.
+
+Bybit's `remainAmount` is no longer read: its reference marks it "Deprecated field, please ignore".
+WhiteBIT's `required.maxAmount` is not a cap: "Crediting a crypto deposit does not check this
+maximum".
 
 A source's withdrawal right is read on every prepare and again on the plan profile before the card
 and after the approval. Only a right shown as granted authorizes either: a right shown as missing holds
@@ -661,6 +678,15 @@ a read is not documented.
 `privateGetV5AssetDepositQueryAddress` does not match ccxt-mcp's gate pattern, so always run the
 gated `fetchDepositAddressesByNetwork` first on the same `funds` alias.
 
+### Bybit withdrawal maximum
+
+Bybit's coin info ([reference](https://bybit-exchange.github.io/docs/v5/asset/coin-info), read
+2026-11-29, no page date) documents `chains[].withdrawMax` as "The maximum amount that can be
+withdrawn per transaction on this chain; -1 indicates no limit", and the row-level `remainAmount` as
+"Deprecated field, please ignore". The native tools bound the amount by the chosen chain's
+`withdrawMax` (`"-1"`: none) and do not read `remainAmount`. A missing, empty or other non-decimal
+`withdrawMax` holds `SOURCE_FIELDS`; above it, `ABOVE_WITHDRAW_MAX`; both again at each recheck.
+
 ### Bybit inbound cap
 
 Bybit's raw row carries `batchReleaseLimit`, its documented cap on credited deposits for the chain
@@ -810,11 +836,32 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
 - **Memo.** WhiteBIT adds `memo` only when the currency needs one ("Memo if currency requires
   memo"). A TON deposit needs one, so a TON address without a memo holds, as does any chain while
   `is_memo` is true. A memo is kept exactly, leading zeros included.
-- `min` is `required.minAmount` or the public fee row's `deposit.min_amount`, whichever is given;
-  both given must be equal (`READS_DISAGREE` otherwise). WhiteBIT says a deposit below the minimum is recorded as
-  uncredited and canceled after 7 days if it stays below. `required.fixedFee` is `d`; a nonzero
-  `flexFee` holds (`DEPOSIT_FEE_UNKNOWN`), and so does a nonzero `maxAmount` (`INBOUND_CAP`). If
-  `required` is missing, hold.
+- **Limits and fees, as WhiteBIT documents them** (docs.whitebit.com: asset-status-list, fee,
+  get-cryptocurrency-deposit-address; read 2026-11-29, no page date). WhiteBIT publishes the same
+  facts in up to three places, and every one that is present binds:
+  - `min`: the public network limit `limits.deposit.<net>.min` ("the minimum applied to a crypto
+    deposit on that network"; without network limits, the currency-level `min_deposit`), the fee
+    row's `deposit.min_amount` and the address answer's `required.minAmount`. All present must be
+    equal (`READS_DISAGREE`); none: unknown. WhiteBIT says a deposit below the minimum is recorded
+    as uncredited and canceled after 7 days if it stays below.
+  - `d`: the fee row's `deposit.fixed` (`null`: "no fixed fee applies") must equal
+    `required.fixedFee` (`READS_DISAGREE`); a missing `fixed` or `fixedFee` is not zero
+    (`DEPOSIT_FEE_UNKNOWN`). Both flex fees must be present and zero: `deposit.flex` `null` or
+    `{percent, min_fee, max_fee}`, `required.flexFee` `{percent, minFee, maxFee}`, the maximum fee
+    optional in both. A percentage, a missing percent or minimum fee, or a flex value that is not
+    such an object (a string, a list, `{}`) holds `DEPOSIT_FEE_UNKNOWN`.
+  - Per-deposit maximum: the smallest of `limits.deposit.<net>.max`, the fee row's
+    `deposit.max_amount` (optional: "absence typically indicates no upper limit applies") and
+    `max_deposit` ("0 if unlimited"); `"0"` is none. A credit that could exceed it holds
+    `ABOVE_DEPOSIT_MAX`. `required.maxAmount` is not a cap: WhiteBIT says "Crediting a crypto
+    deposit does not check this maximum".
+  - As source: `withdraw.fixed` and `withdraw.flex` the same way (`SOURCE_FIELDS` when missing or
+    malformed, `FEE_NOT_EXACT` for a percentage), the largest of `withdraw.min_amount`,
+    `limits.withdraw.<net>.min` and `min_withdraw` (none published: `SOURCE_FIELDS`), and the
+    smallest of `withdraw.max_amount` (optional), `limits.withdraw.<net>.max` and `max_withdraw`.
+
+  If `required` is missing, hold. Every one of these is read again before the card and after the
+  approval.
 
 ## MEXC
 
@@ -850,14 +897,22 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   row's `network` string for the chosen chain; do not compare the unified field (verified
   offline: the matching string settles, another chain's string holds).
 - Outbound: an outdated long id in `netWork` (for example `BNB Smart Chain(BEP20)`) holds the
-  withdrawal. The withdrawal step comes from a valid live `withdrawIntegerMultiple`; `null`, as
-  in MEXC's reference example, holds that network only ([outbound table](exchanges.md#outbound-withdraw)).
+  withdrawal. MEXC's reference shows `withdrawIntegerMultiple` only in its examples (`null`) and its
+  response table does not list it, so its meaning (a multiple, or a count of decimal places) is not
+  documented, and fundkit asserts neither. ccxt sends the amount unrounded, so fundkit sends only an
+  amount that is a whole multiple of the value, which fits both readings (a whole multiple of a
+  whole number has no decimals). `null`, `0` or a value that is not an exact decimal holds that
+  network only ([outbound table](exchanges.md#outbound-withdraw)).
+- **Key and account facts are never reused.** `GET /api/v3/account` (`canDeposit`, `canWithdraw`)
+  and `apiKeyInfo` (`status`, `permissions`) change without the key changing, so the native tools
+  read them again on every `fundkit_deposit_address`, every prepare and both rechecks, also within
+  one host.
 
 ## KuCoin
 
 | Step | Call | Check |
 |---|---|---|
-| network data | `call_implicit_get {"exchange":"kucoin","method":"publicGetCurrenciesCurrency","params":{"currency":"USDT"}}` | `data.chains[]`: `chainId`, `isDepositEnabled`, `depositMinSize`, `contractAddress`, `needTag` (the fields of KuCoin's published v3 schema) |
+| network data | `call_implicit_get {"exchange":"kucoin","method":"publicGetCurrenciesCurrency","params":{"currency":"USDT"}}` | `data.chains[]`: `chainId`, `isDepositEnabled`, `depositMinSize`, `contractAddress`, `needTag` (a required boolean of KuCoin's published v3 schema: missing or not a boolean holds `MEMO_FLAG_UNKNOWN`) |
 | key check | `call_implicit_get {"exchange":"kucoin","account":"<alias>","method":"privateGetUserApiKey"}` | `permission` includes `General`; report the whole `permission`, `isMaster`, `ipWhitelist`, `remark` (the server redacts `apiKey`) |
 | raw read | `call_implicit_get {"exchange":"kucoin","account":"<alias>","method":"privateGetDepositAddresses","params":{"currency":"USDT","chain":"<chainId>","version":"v3"}}` | sends only `GET /api/v3/deposit-addresses`; chain-scoped: exactly one row, with `chainId` equal to the chosen id and `currency: "USDT"`, and no row for another chain; full `contractAddress` equals the reference; memo in `memo`; `expirationDate` `0` |
 
@@ -869,15 +924,30 @@ Native tools: [by venue](#native-tools-by-venue), always `conditional` on the
   Network. On TRC20, BEP20, ERC20 or TON it must be `0` (or absent). Any other value is
   unexplained: hold (verified offline).
 - `to` is the landing wallet (`MAIN` or `TRADE`). Record it as `Lands in`.
+- **Schema** ([KuCoin universal SDK spec](https://github.com/Kucoin/kucoin-universal-sdk/tree/main/spec/rest/entry),
+  `openapi-spot.json`, read 2026-11-29). The chain's required fields include `needTag` ("Need for
+  memo/tag or not") and exclude `maxWithdraw`, `maxDeposit` ("Maximum amount of single deposit (only
+  applicable to Lightning Network)"), `depositMinSize`, `depositFeeRate` and `depositTierFee`. So:
+  `needTag` missing or not a boolean holds (`MEMO_FLAG_UNKNOWN`), never "no memo"; an absent
+  `maxWithdraw` or `maxDeposit` is no chain limit, while a value that is present binds (the
+  account's own `withdrawals/quotas` `remainAmount` bounds every withdrawal anyway).
+- **TON memo.** The address row's `memo` is "Address remark. If there's no remark, it is empty": a
+  string on every row, `""` for none. KuCoin's live TON row (2026-11-29) has `needTag: true`, so a
+  TON address with `memo: ""` holds `MEMO_REQUIRED_MISSING`, and a memo is kept exactly, leading
+  zeros included.
 - **Deposit fee.** KuCoin's v3 currency schema has two optional chain fields:
   `depositFeeRate` ("Deposit fee rate (some currencies have this param; the default is
   empty)") and `depositTierFee` (no description). Use `d = depositFeeRate × amount` only when
-  the rate is a decimal and the tier fee is empty. Both empty (the live public read of
-  2026-11-25), a tier fee, or a value that is not a decimal: `d` is unknown and the route holds,
-  unless the user supplies it from KuCoin's deposit page as a
-  [per-plan human-read fact](../SKILL.md#per-plan-human-read-facts). An empty rate does not establish zero.
-  Verified offline: rate `0` with no tier fee settles; a tier fee holds. KuCoin UTA accounts
-  were not verified: hold.
+  the rate is a decimal and the tier fee is empty. Absent or empty, a tier fee, or a value that is
+  not a decimal: `d` is unknown and the route holds `DEPOSIT_FEE_UNKNOWN`; a missing rate does not
+  establish zero. On the live public read of 2026-11-29 (`GET /api/v3/currencies`) no chain of any
+  currency carries `depositFeeRate`, so every route into KuCoin holds there (the address still
+  verifies). No KuCoin read fundkit makes returns the account's deposit fee, and no venue
+  statement that fixes it for every entity was found: an entity-specific term (for example
+  KuCoin Australia's) is not taken for another entity, and fundkit takes no per-transfer value for
+  it. The route plans once KuCoin's own read answers a decimal rate for the chain. Verified
+  offline: rate `0` with no tier fee settles; a tier fee holds. KuCoin UTA accounts were not
+  verified: hold.
 
 ## Gate
 

@@ -246,7 +246,7 @@ the user the exact reason of every hold; use the manual flows below only if the 
    [unknown and adds no threshold](#destination-deposit-minimum) (with a non-binding
    recommendation of at least 1 USDT), never 0 and never B's figure; and a
    [per-plan human-read fact](#per-plan-human-read-facts), which the user may choose to supply
-   for B's deposit minimum or deposit fee only. Do not suggest small
+   for B's deposit minimum only. Do not suggest small
    "test" transfers.
 8. **Hyperliquid is watch-only** by public address. No transfers, withdrawals, orders or
    private keys (collateral there is USDC).
@@ -558,8 +558,8 @@ sends, from their own wallet and signing there, using the checked sheet.
    minimum field that is present but not an exact decimal, or contrary evidence, holds. If the
    deposit fee has neither a live field nor a documented policy (the KuCoin deposit fee unless a
    live `depositFeeRate` without a `depositTierFee` gives it), hold and name the missing field.
-   The user may then choose to supply that one value as a
-   [per-plan human-read fact](#per-plan-human-read-facts). The
+   Do not ask the user for the fee: KuCoin's published fee terms are entity-specific, and no
+   value read for one transfer establishes it ([KuCoin](references/recipients.md#kucoin)). The
    WhiteBIT contract comes only from the operator's one-time pinned setup evidence, named as
    such on the sheet. If ccxt's id for the chain differs from the venue's live id on a call
    ccxt builds (Bitget BEP20 outbound), that network does not qualify: pick another one. If a
@@ -836,7 +836,7 @@ because it passes these gates offline.
    [`recipients.md`](references/recipients.md#status-by-destination-venue) is unknown and the
    network does not qualify. Name the field. B's deposit minimum is the exception: when B
    publishes none that applies, it is [unknown](#destination-deposit-minimum) and adds no
-   threshold. The user may supply B's minimum or deposit fee as a
+   threshold. The user may supply B's minimum (never its deposit fee) as a
    [per-plan human-read fact](#per-plan-human-read-facts), or send manually
    ([2.9](#29-manual-withdrawal-in-exchange-as-ui)). Infer nothing from the network name.
 3. For **every route**, verify that A allows withdrawal and B allows deposit on the same
@@ -872,13 +872,14 @@ because it passes these gates offline.
 
 #### Per-plan human-read facts
 
-Where no live documented field and no documented policy gives B's **deposit fee** (KuCoin's
-fee while its fields are empty), or where the user wants B's own **deposit minimum** where B's
-API publishes none ([unknown minimum](#destination-deposit-minimum): Binance and MEXC, Gate on
-a multi-chain address response, any venue whose minimum field is absent), the user may choose to read that one
-value on B's deposit page for this plan. The same rule applies on every venue:
+Where the user wants B's own **deposit minimum** where B's API publishes none
+([unknown minimum](#destination-deposit-minimum): Binance and MEXC, Gate on a multi-chain address
+response, any venue whose minimum field is absent), the user may choose to read that one value on
+B's deposit page for this plan. A **deposit fee** is never taken this way: where no live field and
+no documented policy gives it (KuCoin while its fields are empty), the route holds. The same rule
+applies on every venue:
 
-- only those two fields, only where nothing documented supplies them. A human value never
+- only that field, only where nothing documented supplies it. A human value never
   replaces a network id, contract, recipient, available amount, A's fee or step, a whitelist
   entry or an entity line;
 - the plan names it `source: human, <venue> deposit page, <network>, read <UTC>`. The reading
@@ -952,8 +953,7 @@ Keep three numbers apart:
 
 Let `f` be A's withdrawal fee (fixed plus percentage, if any) and `d` be B's deposit fee.
 Both must be exact: from a live exchange field or, for `d`, the documented policy in the
-[destination status table](references/recipients.md#status-by-destination-venue), or, for
-`d` only, a [per-plan human-read fact](#per-plan-human-read-facts) the user chose to supply.
+[destination status table](references/recipients.md#status-by-destination-venue).
 Unknown `d`, or sources that disagree: stop.
 
 | A's fee model | `D` | `C` |
@@ -994,8 +994,9 @@ Example (target credit): B must receive 300 USDT, `f = 1`, `d = 0`, model unconf
 - **Minimums, maximums and quotas.** Check `W` against A's withdrawal minimum (Gate: the larger
   of `withdraw_amount_mini` and the chain's `withdraw_amount_min`) and `C` against B's deposit
   minimum. Check `W` against A's per-transaction maximum where the venue reports one (OKX
-  `maxWd`, Bybit `remainAmount`; a maximum missing from the answer is unknown, never "no maximum":
-  hold), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
+  `maxWd`, Bybit's chain `withdrawMax`, where `"-1"` is Bybit's documented no-limit and the
+  deprecated `remainAmount` is not read; a maximum missing from the answer is unknown, never "no
+  maximum": hold), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
   least 1.02 × `W`, a margin of this skill for the USD value of USDT; the native
   `fundkit_transfer_prepare` instead bounds it with OKX's own USD valuation,
   [recipients.md](references/recipients.md#native-tools-by-venue)) and against the
