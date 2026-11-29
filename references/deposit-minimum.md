@@ -83,7 +83,7 @@ Per venue, "publishes no applicable minimum" means:
 | Bybit       | `chains[].depositMin`                                                                | the field is absent from the chain row                                                                                   |
 | OKX         | `minDep` on the raw currency row                                                     | the field is absent                                                                                                      |
 | Bitget      | `minDepositAmount`                                                                   | the field is absent                                                                                                      |
-| WhiteBIT    | `required.minAmount` on the address object                                           | the field is absent                                                                                                      |
+| WhiteBIT    | every published one, equal: `limits.deposit.<net>.min` (or `min_deposit`), `deposit.min_amount`, `required.minAmount`; it binds the credit, and the public ones also bind the incoming deposit (a separate per-deposit maximum binds the largest incoming deposit) | none of them is published                                                                                                |
 | KuCoin      | `depositMinSize`                                                                     | the field is `null` or absent (KuCoin's schema uses `null` for unset)                                                    |
 | MEXC        | none in the API (`depositTips` is free text)                                         | always                                                                                                                   |
 | Gate        | top-level `min_deposit_amount`, only on a single-chain response for the chosen chain | multi-chain or other-chain response; `C_min` below a currency-level value on a multi-chain response is contrary evidence |
@@ -94,7 +94,7 @@ Per venue, "publishes no applicable minimum" means:
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy (this rule)                  | all eight destinations                                                                                                                   |
 | Chains                              | TRC20, BEP20, ERC20, TON, at the reference contracts in [SKILL.md, Chains](../SKILL.md#chains)                                           |
-| Native tools (address, transfer)    | all eight ([by venue](recipients.md#native-tools-by-venue)); WhiteBIT `conditional` on the operator's evidence file, `min` `required.minAmount` |
+| Native tools (address, transfer)    | all eight ([by venue](recipients.md#native-tools-by-venue)); WhiteBIT `conditional` on the operator's evidence file, `min` reconciled from its public limits and `required.minAmount` (credit), public limits also on the incoming deposit |
 | Documented eight-venue flows        | the agent applies this rule ([SKILL.md](../SKILL.md#destination-deposit-minimum)); wallet top-ups from any compatible wallet (Scenario 1) |
 | Any other coin (USDC, DAI, …)       | refused with `UNSUPPORTED_COIN` before any session or read, at every entry point                                                         |
 

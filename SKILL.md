@@ -1092,7 +1092,7 @@ Amount steps: currency <…>, network <…>, exchange <…> (<source>); W and tr
 Registrations: A <registration> / <alias> / <environment> / journal <path>; B <same>  (each equal to the setup record)
 B deposit: address <full address>, memo <none | exact memo>, source <native read: <venue> alias <B alias>, read <UTC> | B's UI, by the human>; address check <EVM format | TON OK>
 Whitelist on A: <saved-address row: <fields> | setup record <UTC>>, equal character for character; entity line: <venue label / jurisdiction, not required, evidence | n/a>
-Relies on: common setup <registration lines, interactive-form line>; venue-specific <whitelist entry | entity line | key rights or IP line | provisioning | WhiteBIT contract pin | none>; per-plan <B minimum or fee: value, source: human, <venue> deposit page, read <UTC> | none>
+Relies on: common setup <registration lines, interactive-form line>; venue-specific <whitelist entry | entity line | key rights or IP line | provisioning | WhiteBIT contract pin | none>; per-plan <B minimum: value, source: human, <venue> deposit page, read <UTC> | none> (never a deposit fee)
 B minimum: <<value> USDT, venue: <field>, read <UTC>; C_min ≥ minimum (inclusive) | Destination deposit minimum unknown. Fundkit recommends depositing at least 1 USDT. (C_min > 0) | <value> USDT, human: <venue> deposit page, read <UTC>; C_min ≥ minimum (inclusive)>
 Memo requirement: <required | not required | no published flag>; evidence <source, UTC>
 Bybit inbound cap: <batchReleaseLimit "-1" (unlimited), read <UTC> | n/a>

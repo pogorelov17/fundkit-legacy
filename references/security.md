@@ -431,12 +431,24 @@ reading it before fundkit deletes it ([trust model](#trust-model)).
 
 Transfers on such a host use `fundkit_transfer_prepare` and `fundkit_transfer_confirm`: the
 session starts a single-use source profile for one plan (`dryRun: false`, `maxTransferValue` equal
-to the plan amount), forwards only its key check and one `withdraw` whose arguments hash to the
-registered plan, and journals the dispatch with an exclusive create before forwarding it. Other
+to the plan amount), forwards only its key check and one `withdraw` whose arguments are exactly the
+registered ones, and journals the dispatch with an exclusive create before forwarding it. Other
 money-moving profiles keep the `--writes` rule above. The plan hash is SHA-256 over the canonical
 JSON of the plan id, expiry, route, coin, network, amount, fee, debit, credit, recipient and the
 frozen `withdraw` arguments; a changed amount, network, recipient, fee or argument needs a new
 plan and a new card.
+
+A writer of the plan directory can edit a stored plan and seal its hash again, so the plan file alone
+is never trusted. At prepare the session registers the exact `withdraw` arguments (it checks their
+hash, the plan's own single-use account, USDT and an amount equal to the cap) and the digest of the
+plan's transaction (`lib/plans.mjs` `transactionOf`: every field but the figures recomputed from it,
+so the amount, recipient and memo, network, accounts, wallet, fees, limits, evidence, ids and every
+venue argument). Before the card and again right after the approval the broker rebuilds the call with
+the source venue's own `withdrawArgs` from the fields the card shows, compares it as canonical JSON
+(the amount as an exact decimal) and compares the plan with the session's registration (`plan-get`);
+the session forwards the withdrawal only with the registered arguments and the registered digest. A
+plan resealed to show 4 USDT over a call of 40, a new recipient over the old call, another cap or
+dropped evidence is `PLAN_FIELDS` (changed arguments: `PLAN_ARGS_CHANGED`) and sends nothing.
 
 Operator check after `fundkit install` and a first card (no values are printed):
 
