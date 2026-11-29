@@ -83,14 +83,17 @@ may leave the source, fees included ("send at most 300 from Bybit", "spend 300")
 the largest step-aligned withdrawal whose largest debit stays within it (the amount less the fee
 when the fee is on top or unconfirmed, the amount itself when the fee is included). Pass
 `"credit"` only when the user said how much must arrive ("so that 300 arrive on Binance"):
-fundkit takes the smallest withdrawal whose conservative credit reaches it. Never pick a meaning
-the user did not state, and never reinterpret a plain amount yourself.
+fundkit takes the smallest withdrawal whose conservative credit reaches it (solved exactly, also
+when the destination's fee rate is high). Never pick a meaning the user did not state, and never
+reinterpret a plain amount yourself. Omit `amountType` for the default: `null`, a list or another
+name holds `AMOUNT_TYPE_INVALID`, and an argument the tool does not list (`amount_type`) or of
+another type (`amount` as a number) holds `ARGS_INVALID`, both before any read.
 
 **Into KuCoin** (its reads show no deposit fee: no `depositFeeRate`): only a `"debit"` request is
 planned. The plan has the verified address, network, the source's fee and the debit; KuCoin's
 deposit fee and the credit are **unknown** (`credit: "unknown (KuCoin deposit fee unknown)"`, never
 a number and never 0), and KuCoin's published minimum and cap bind the deposit amount that reaches
-its address (`onChain`). A withdrawal amount or a target credit into KuCoin holds
+its address (`onChain`), as they do when KuCoin's rate is known. A withdrawal amount or a target credit into KuCoin holds
 `DEPOSIT_FEE_UNKNOWN`; when the user's words did not say whether their amount is what leaves the
 source, you may ask that once (do not ask for a fee or any other value). The result's
 `depositFeeNotice` must be in the plan message before the card, in the user's language: in
@@ -607,9 +610,10 @@ sends, from their own wallet and signing there, using the checked sheet.
    creates an address on its own without a form, also under `dryRun` (rule 2). On Gate and
    WhiteBIT the read itself may create the address, so it runs only with provisioning allowed in
    the setup record ([provisioning reads](references/recipients.md#provisioning-reads)). Run the
-   [address check](references/recipients.md#address-checks) (TON: checksum, mainnet tag,
-   basechain). Hold if it fails, or if the memo is missing when required or conflicts with the
-   network flag.
+   [address check](references/recipients.md#address-checks) (EVM: EIP-55 on mixed case; Tron:
+   base58check; TON: checksum, mainnet tag, basechain; never a USDT contract in any encoding).
+   Hold if it fails, if the network's memo flag is missing or not one of its documented values, or
+   if the memo is missing when required or conflicts with the network flag.
    Give the operator these details before asking them to prepare the unsigned wallet preview.
    The directions are the same for any wallet: choose USDT **on the selected network** (the
    wallet's token must show the reference contract for that chain, not a bridged or same-named
@@ -894,7 +898,10 @@ because it passes these gates offline.
 4. Matching names (`BEP20` and `BSC`) prove nothing. The same contract address can exist on
    several EVM chains, so chain **and** contract decide together.
 5. Network cost is A's withdrawal fee plus B's deposit fee plus internal transfers. Pick the
-   cheapest; on a tie, the faster one.
+   cheapest; on a tie, the faster one. The native `fundkit_transfer_prepare` ranks by the request's
+   own figure (a withdrawal amount: the total cost, debit less credit; a debit: the largest credit;
+   a target: the smallest debit), ranks a network with an unknown destination fee after every known
+   one, keeps the order TRC20, BEP20, ERC20, TON on a tie, and says so in `selection`.
 
 #### Per-plan human-read facts
 
