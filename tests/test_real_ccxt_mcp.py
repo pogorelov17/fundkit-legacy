@@ -17,6 +17,8 @@ import os
 import subprocess
 import threading
 import unittest
+import urllib.parse
+from decimal import Decimal
 from pathlib import Path
 
 from tests import real_venue_answers
@@ -1610,3 +1612,93 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         self.assertEqual(
             [(line["method"], line["path"]) for line in self.posts()], [("POST", "/api/v5/asset/withdrawal")]
         )
+
+    def test_real_source_debit_into_kucoin_with_its_fee_unknown_builds_each_withdrawal_in_the_ceiling(self):
+        """KuCoin's chains as on its live public read (no depositFeeRate, no depositTierFee): from each of
+        the seven sources, a 40 USDT source debit reaches one card that says the KuCoin fee and credit
+        are unknown, and ccxt builds the withdrawal for the amount the source's own fee model allows
+        inside 40 (the recorder refuses it: never sent). A withdrawal amount still holds there."""
+        ru = "Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена."
+        answers = real_venue_answers.all_answers()
+        for path in ("/api/v3/currencies/USDT", "/api/v3/currencies"):
+            data = answers["kucoin"][path]["data"]
+            for currency in data if isinstance(data, list) else [data]:
+                for chain in currency["chains"]:
+                    chain.pop("depositFeeRate", None)
+                    chain.pop("depositTierFee", None)
+        # Binance as a source needs its spot wallet (GET /api/v3/account, Binance's documented shape).
+        answers["binance"] = {
+            "/api/v3/account": {
+                "canTrade": True,
+                "canWithdraw": True,
+                "canDeposit": True,
+                "updateTime": 1764400000000,
+                "accountType": "SPOT",
+                "balances": [{"asset": "USDT", "free": "300", "locked": "0"}],
+                "permissions": ["SPOT"],
+            }
+        }
+        (self.home / "recorder-venues.json").write_text(json.dumps(answers))
+        # source, network, withdrawal path, the field ccxt puts the amount in, the source's fee model
+        cases = [
+            ("okx", "BEP20", "/api/v5/asset/withdrawal", "amt", "unconfirmed"),
+            ("gate", "BEP20", "/api/v4/withdrawals", "amount", "unconfirmed"),
+            ("mexc", "BEP20", "/api/v3/capital/withdraw", "amount", "unconfirmed"),
+            ("whitebit", "BEP20", "/api/v4/main-account/withdraw", "amount", "included"),
+            ("bitget", "TON", "/api/v3/account/withdrawal", "size", "unconfirmed"),
+            ("bybit", "BEP20", "/v5/asset/withdraw/create", "amount", "on top"),
+            ("binance", "BEP20", "/sapi/v1/capital/withdraw/apply", "amount", "unconfirmed"),
+        ]
+        host = self.host(decisions=["approve"] * len(cases))
+        for source, code, path, field, model in cases:
+            with self.subTest(source=source):
+                # KuCoin's address answer for the case's chain (the recorder answers by path).
+                address_path = "/api/v3/deposit-addresses"
+                self.set_answer("kucoin", address_path, real_venue_answers.kucoin(code)[address_path])
+                held, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": "kucoin", "amount": "40", "network": code},
+                    timeout=240,
+                )
+                self.assertEqual([r["code"] for r in held.get("reasons", [])], ["DEPOSIT_FEE_UNKNOWN"], held)
+                posts_before = len(self.posts())
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": "kucoin", "amount": "40", "amountType": "debit", "network": code},
+                    timeout=240,
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body.get("status"), "ready", body)
+                self.assertTrue(body["depositFeeNotice"]["ru"].startswith(ru), body)
+                plan_file = self.home / f".local/state/fundkit/plans/{body['planId']}.json"
+                stored = json.loads(plan_file.read_text())
+                fee, amount = Decimal(stored["fee"]["value"]), Decimal(stored["amount"])
+                self.assertEqual(stored["fee"]["model"], model)
+                self.assertEqual(amount, Decimal("40") if model == "included" else Decimal("40") - fee)
+                self.assertEqual(stored["credit"], {"status": "unknown", "min": None, "max": None})
+                cards = len(host.cards)
+                result, _, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                )
+                self.assertEqual(len(host.cards), cards + 1, result)
+                card = host.cards[-1]["message"]
+                self.assertIn(ru, card)
+                self.assertIn("Arrives: unknown (KuCoin deposit fee unknown)", card)
+                own = [line for line in self.posts()[posts_before:] if line["id"] == source]
+                # Binance's funding-wallet read is a POST too (refused here, so that wallet is unreadable).
+                reads = {"/sapi/v1/asset/get-funding-asset"} if source == "binance" else set()
+                self.assertEqual({line["path"] for line in own} - reads, {path}, result)
+                posts = [line for line in own if line["path"] == path]
+                self.assertEqual(len(posts), 1, result)
+                body_text = posts[0]["body"]
+                if not body_text:
+                    built = posts[0]["query"]
+                elif body_text.startswith("{"):
+                    built = json.loads(body_text)
+                else:  # Binance signs a form-encoded body
+                    built = dict(urllib.parse.parse_qsl(body_text))
+                self.assertEqual(Decimal(str(built[field])), amount, built)
+                self.assertIn(venue_address("kucoin", code), json.dumps(built))
+                self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
+                self.assertEqual(result["credit"]["status"], "unknown", result)
+        self.assert_no_files_with_secrets()
