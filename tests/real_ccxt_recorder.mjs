@@ -15,6 +15,10 @@
 // signed read (WhiteBIT signs its private reads as POSTs); every other non-GET request still throws.
 // An answer whose `apikey` is "__ACCESS_KEY__" echoes the request's `accessKey` (MEXC apiKeyInfo
 // answers for the key it is asked about); the wire records that query value only as a hash.
+// $HOME/recorder-delays.json, when present, delays answers per exchange id and answer key
+// ({"whitebit": {"POST /api/v4/main-account/balance": 300}}, in ms), and every signed request's
+// start and end time, process, path and body nonce go to $HOME/wire-times.jsonl, so a test can show
+// whether two processes' signed requests of one key overlapped.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -131,12 +135,43 @@ const EMPTY_ANSWER = { retCode: 0, retMsg: 'OK', result: { list: [], rows: [] },
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
+function bodyNonce(body) {
+  try {
+    const nonce = Number(JSON.parse(body).nonce);
+    return Number.isFinite(nonce) ? nonce : null;
+  } catch {
+    return null;
+  }
+}
+
 ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
   url,
   method = 'GET',
   headers = {},
   body = undefined,
 ) {
+  const start = Date.now();
+  try {
+    return await answerOf.call(this, url, method, headers, body);
+  } finally {
+    const signed = KEY_HEADERS.some((name) =>
+      Object.keys(headers ?? {}).some((header) => header.toUpperCase() === name),
+    );
+    const line = {
+      id: this.id,
+      pid: process.pid,
+      method,
+      path: new URL(url).pathname,
+      signed,
+      nonce: bodyNonce(body),
+      start,
+      end: Date.now(),
+    };
+    fs.appendFileSync(path.join(HOME, 'wire-times.jsonl'), `${JSON.stringify(line)}\n`);
+  }
+};
+
+async function answerOf(url, method, headers, body) {
   const upper = Object.fromEntries(
     Object.entries(headers ?? {}).map(([name, value]) => [name.toUpperCase(), value]),
   );
@@ -177,6 +212,15 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
     // no per-venue answers
   }
   const answerKey = method === 'GET' ? requestPath : `POST ${requestPath}`;
+  let delays = {};
+  try {
+    delays = JSON.parse(fs.readFileSync(path.join(HOME, 'recorder-delays.json'), 'utf8'))[this.id] ?? {};
+  } catch {
+    // no delays
+  }
+  if (Number(delays[answerKey]) > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Number(delays[answerKey])));
+  }
   if (method !== 'GET' && !(method === 'POST' && Object.hasOwn(venues, answerKey))) {
     throw new ccxt.NetworkError('recorder: only GET and listed signed reads are answered, nothing is sent');
   }
@@ -192,7 +236,7 @@ ccxt.Exchange.prototype.fetch = async function recordInsteadOfSending(
     return answer;
   }
   return this.id === 'binance' ? [] : EMPTY_ANSWER;
-};
+}
 
 // The real server starts the way a session profile starts it: in fundkit's profile host
 // (lib/session/ccxt-host.mjs: the pinned ccxt-mcp plus the typed reads), on the patched ccxt.

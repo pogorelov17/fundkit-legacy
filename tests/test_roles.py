@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 import unittest
 
 from tests.support import (
     DOPPLER_CONFIG,
+    NODE,
     PASSPHRASES,
     REDACTED_MARK,
+    ROOT,
     SessionTestCase,
     doppler_names,
     key_check,
@@ -558,6 +561,61 @@ class LimitsAndFormsTests(SessionTestCase):
         )
         self.assertFalse(is_error, body)
         self.assertEqual(body["method"], "fetchDeposits")
+
+
+class SignedTurnTests(unittest.TestCase):
+    """The session's per-key turns for signed requests (lib/session/signed-order.mjs), driven directly."""
+
+    SCRIPT = r"""
+import { SignedTurns } from %(module)s;
+const sent = [];
+const turns = new SignedTurns((entry, message) => sent.push([entry.name, message.id, message.result.floor]));
+const a = { name: 'a' }, b = { name: 'b' }, c = { name: 'c' };
+const key = 'whitebit\nfk1:one', other = 'whitebit\nfk1:two';
+const log = [];
+const step = (label) => log.push([label, sent.splice(0)]);
+turns.request(key, a, 't1');            step('a asks: granted at once, floor 0');
+turns.request(key, b, 't2');            step('b asks while a holds: waits');
+turns.request(other, c, 't3');          step('another key is independent');
+turns.done(key, b, 999);                step('a done from b (not the holder) is ignored');
+turns.done(key, a, 1700000000123);      step('a done: b granted with a nonce as floor');
+turns.request(key, a, 't4');            step('a asks again: waits behind b');
+turns.release(b);                       step('b exits while holding: a granted, floor kept');
+turns.done(key, a, 5);                  step('a done with a lower nonce: floor stays');
+turns.request(key, c, 't5');            step('c asks: floor is the highest nonce');
+turns.request(key, a, 't6');
+turns.request(key, b, 't7');
+turns.release(a);                       step('a exits while waiting: dropped from the queue');
+turns.done(key, c, 1700000000200);      step('c done: b next');
+process.stdout.write(JSON.stringify(log));
+"""
+
+    def test_one_turn_per_key_in_order_with_the_highest_nonce_as_floor(self):
+        module = json.dumps((ROOT / "lib" / "session" / "signed-order.mjs").as_uri())
+        result = subprocess.run(
+            [NODE, "--input-type=module", "-e", self.SCRIPT % {"module": module}],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        log = dict(json.loads(result.stdout))
+        self.assertEqual(
+            log,
+            {
+                "a asks: granted at once, floor 0": [["a", "t1", 0]],
+                "b asks while a holds: waits": [],
+                "another key is independent": [["c", "t3", 0]],
+                "a done from b (not the holder) is ignored": [],
+                "a done: b granted with a nonce as floor": [["b", "t2", 1700000000123]],
+                "a asks again: waits behind b": [],
+                "b exits while holding: a granted, floor kept": [["a", "t4", 1700000000123]],
+                "a done with a lower nonce: floor stays": [],
+                "c asks: floor is the highest nonce": [["c", "t5", 1700000000123]],
+                "a exits while waiting: dropped from the queue": [],
+                "c done: b next": [["b", "t7", 1700000000200]],
+            },
+        )
 
 
 if __name__ == "__main__":

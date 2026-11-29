@@ -268,8 +268,16 @@ the key. That process runs the pinned ccxt-mcp in fundkit's profile host
 WhiteBIT signer, on the account's own ccxt instance: the same key, the same host
 (`https://whitebit.com/api/v4`), the same rate limiter and the same nonce counter as every other call
 of that account. The host also sends that instance's signed requests one at a time, so a later nonce
-never reaches WhiteBIT before an earlier one (WhiteBIT requires each nonce to be larger than the
-previous one; ccxt keeps the counter per instance). The tool takes only `{account, read}` with a
+never reaches WhiteBIT before an earlier one (WhiteBIT: "Ensure each nonce is larger than previous
+requests"; ccxt keeps the counter per instance). One key can serve several profile processes of a
+session at once (source, deposit-only, a plan's single-use profile), each with its own instance, so
+before every signed WhiteBIT request the host also takes that key's turn from the session daemon
+([`lib/session/signed-order.mjs`](../lib/session/signed-order.mjs)): one signed request per key at a
+time across the session, in request order, signed above the highest nonce the key has used so far.
+A turn is held only while one request is signed, sent and answered (never while a human answers a
+form), is released when its process exits, and a turn not granted within 60 s fails the request
+before anything is signed (verified with the pinned ccxt 4.5.85: a slow deposit-only address read
+and a source's typed reads on one key never overlap, and their nonces strictly increase). The tool takes only `{account, read}` with a
 listed read name: no path, method or parameter comes from the caller, and the session forwards it
 only on a source profile of that venue (and on its plan profile, for the re-read). It runs only on
 the pinned ccxt-mcp 0.1.3, ccxt 4.5.85 and MCP SDK 1.32.2, checked from their package manifests

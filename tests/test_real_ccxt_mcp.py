@@ -11,10 +11,12 @@ tests/real_ccxt_recorder.mjs replaces ccxt's transport with a recorder, so nothi
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import socket
 import subprocess
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1072,6 +1074,115 @@ class RealVenueTests(RealCcxtMcpTests):
         self.assertNotIn("/api/v4/trade-account/balance", {line["path"] for line in wire})
         # WhiteBIT's documented example on 300 USDT: the proven bound, read from the real answers.
         self.assertTrue(body["plan"]["withdrawable"].startswith("206.550640348154 USDT"), body["plan"])
+
+    def test_real_whitebit_signed_requests_of_one_key_take_turns_across_profiles(self):
+        """One WhiteBIT key on two profiles at once (a source and a deposit-only profile, each its own
+        process and ccxt instance): their signed requests never overlap and the nonces strictly increase
+        in the order WhiteBIT would receive them."""
+        # The deposit-only profile's address read is slow enough to span the source's typed reads, which
+        # start about a second later (tests/real_ccxt_recorder.mjs delays the answers).
+        (self.home / "recorder-delays.json").write_text(
+            json.dumps(
+                {
+                    "whitebit": {
+                        "POST /api/v4/main-account/address": 3000,
+                        "POST /api/v4/main-account/balance": 300,
+                        "POST /api/v4/main-account/withdrawable-balance": 300,
+                    }
+                }
+            )
+        )
+        hosts = [self.host(), self.host()]
+        results: dict = {}
+
+        def run(name, host, tool, arguments):
+            results[name] = host.tool_full(tool, arguments, timeout=120)[0]
+
+        calls = [
+            (
+                "prepare",
+                hosts[0],
+                "fundkit_transfer_prepare",
+                {"from": "whitebit", "to": "okx", "amount": "25", "network": "BEP20"},
+            ),
+            ("address", hosts[1], "fundkit_deposit_address", {"exchange": "whitebit", "network": "BEP20"}),
+        ]
+        threads = [threading.Thread(target=run, args=call) for call in calls]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(150)
+        self.assertEqual(results["prepare"].get("status"), "ready", results["prepare"])
+        self.assertEqual(results["address"].get("status"), "verified", results["address"])
+        times = [
+            json.loads(line)
+            for line in (self.home / "wire-times.jsonl").read_text().splitlines()
+            if line.strip()
+        ]
+        signed = sorted(
+            (item for item in times if item["id"] == "whitebit" and item["signed"]),
+            key=lambda item: (item["start"], item["end"]),
+        )
+        # Both profiles signed: the source's three typed reads and the deposit-only address read.
+        self.assertEqual(len({item["pid"] for item in signed}), 2, signed)
+        self.assertEqual(
+            sorted(item["path"].rsplit("/", 1)[1] for item in signed),
+            ["address", "balance", "balance", "withdrawable-balance"],
+        )
+        for before, after in itertools.pairwise(signed):
+            self.assertGreaterEqual(after["start"], before["end"], (before, after))
+        nonces = [item["nonce"] for item in signed]
+        self.assertEqual(nonces, sorted(set(nonces)), nonces)
+        self.assertEqual(self.posts(), [])
+
+    def test_real_whitebit_signs_above_the_session_floor(self):
+        """The host signs a WhiteBIT request above the nonce floor the session hands it, reports the
+        nonce it used, and signs nothing when no turn is granted."""
+        app = Path(REAL_SERVER).parents[3]
+        script = r"""
+const ccxt = await import(%(ccxt)s);
+const { orderSigned } = await import(%(host)s);
+const exchange = new ccxt.whitebit({ apiKey: 'synthetic-key', secret: 'synthetic-secret' });
+const sent = [];
+exchange.fetch = async (url, method, headers, body) => {
+  sent.push(Number(JSON.parse(body).nonce));
+  return {};
+};
+const floor = Date.now() + 1e9;
+const done = [];
+let refuse = false;
+orderSigned(exchange, {
+  take: async () => { if (refuse) throw new Error('no turn'); return floor; },
+  done: (nonce) => done.push(nonce),
+});
+await exchange.request('main-account/balance', ['v4', 'private'], 'POST', {});
+await exchange.request('main-account/balance', ['v4', 'private'], 'POST', {});
+refuse = true;
+let refused = null;
+try {
+  await exchange.request('main-account/balance', ['v4', 'private'], 'POST', {});
+} catch (error) {
+  refused = error.message;
+}
+process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
+"""
+        source = script % {
+            "ccxt": json.dumps((app / "node_modules" / "ccxt" / "js" / "ccxt.js").as_uri()),
+            "host": json.dumps((ROOT / "lib" / "session" / "ccxt-host.mjs").as_uri()),
+        }
+        result = subprocess.run(
+            [NODE, "--input-type=module", "-e", source],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(result.stdout)
+        floor = body["floor"]
+        self.assertEqual(body["sent"], [floor + 1, floor + 2])
+        self.assertEqual(body["done"], [floor + 1, floor + 2])
+        self.assertEqual(body["refused"], "no turn")
 
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()

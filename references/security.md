@@ -217,7 +217,8 @@ used for its key rights only.
   the account's allowlist setting, one-time enrollment facts) and is `conditional`; its withdrawable USDT is read live by the session's
   typed reads (`fundkit_typed_read`: two fixed signed WhiteBIT reads, forwarded only on a source
   profile and its plan profile, signed inside the profile process on the account's own ccxt
-  instance; [withdrawable USDT](recipients.md#withdrawable-usdt)). Without the key line it holds, and
+  instance, one signed request per key at a time across the session's profiles;
+  [withdrawable USDT](recipients.md#withdrawable-usdt)). Without the key line it holds, and
   the manual sheet in WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that
   file's `key` line too. Every record is bound to one API key by its non-secret fingerprint, which
   the session daemon computes from the credentials it holds (Gate: also to the user ID Gate's key
