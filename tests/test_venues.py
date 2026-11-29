@@ -850,8 +850,9 @@ class VenueRouteHoldTests(VenueTestCase):
         )
         body = self.prepare("binance", "kucoin", network="BEP20")
         self.assertEqual(body["status"], "ready", body)
-        # Binance BSC fee 0.29 (unconfirmed model) and 0.1% of 25 = 0.025 at KuCoin.
-        self.assertEqual(body["plan"]["credit"], "24.685\u201324.975")
+        # Binance BSC fee 0.29 (unconfirmed model); KuCoin's 0.1 % is charged on the deposit (round 14):
+        # included, 24.71 arrives and 0.02471 is kept (24.68529); on top, 25 arrives and 0.025 is kept.
+        self.assertEqual(body["plan"]["credit"], "24.68529\u201324.975")
 
 
 class HeadlessVenueTests(NativeTestCase):

@@ -292,7 +292,7 @@ class NetworkChoiceTests(AmountCase):
         code, body = self.chosen("36.7", None)
         self.assertEqual(code, "TRC20", body)
         selection = body["selection"]
-        self.assertEqual(selection["basis"], "total cost (debit less credit)")
+        self.assertEqual(selection["basis"], "smallest largest total cost")
         costs = {item["network"]: item for item in selection["candidates"]}
         self.assertEqual(costs["BEP20"]["cost"], "3.97")
         self.assertEqual(costs["TRC20"]["cost"], "1")
@@ -300,9 +300,9 @@ class NetworkChoiceTests(AmountCase):
     def test_each_amount_meaning_compares_its_own_figure(self):
         self.rates(BEP20="0.1", TON="0.1", ERC20="0", TRC20="0")
         for amount, amount_type, basis in (
-            ("40", "debit", "largest credit"),
-            ("30", "credit", "smallest debit"),
-            ("36.7", "withdraw", "total cost (debit less credit)"),
+            ("40", "debit", "largest guaranteed credit"),
+            ("30", "credit", "smallest largest debit"),
+            ("36.7", "withdraw", "smallest largest total cost"),
         ):
             with self.subTest(amountType=amount_type):
                 code, body = self.chosen(amount, amount_type)
@@ -347,7 +347,9 @@ class CreditSolverTests(AmountCase):
 
     def test_the_reported_case_finds_the_withdrawal(self):
         self.rate("0.9")
-        for source, expected in (("bybit", "100"), ("whitebit", "100.5"), ("okx", "100.2")):
+        # Round 14 (arbitrated): KuCoin's rate applies to the incoming deposit, so N* = 10 / 0.1 = 100 and
+        # W = 100 plus the source fee wherever it may be included (WhiteBIT 0.05, OKX 0.02).
+        for source, expected in (("bybit", "100"), ("whitebit", "100.05"), ("okx", "100.02")):
             with self.subTest(source=source):
                 body = self.ask(source, "kucoin", "10", "credit", network="BEP20")
                 self.assertEqual(body.get("status"), "ready", body)

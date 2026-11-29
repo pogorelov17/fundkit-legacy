@@ -19,13 +19,19 @@ from __future__ import annotations
 
 import json
 import os
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
 from tests.native_support import params_key
 from tests.test_documented_fields import LIVE, SOURCE_HOLDS, live_public_fixtures
 from tests.test_final_recheck import FinalRecheckCase, kucoin_row, network_row
 from tests.venue_fixtures import CODES, VENUES, address, kucoin_currency_key, memo
+
+
+def rate_fee(rate: str, amount: Decimal) -> Decimal:
+    """A rate fee rounded up to fundkit's 1e-12 units."""
+    return (Decimal(rate) * amount).quantize(Decimal("1e-12"), rounding=ROUND_CEILING)
+
 
 RU_NOTICE = "Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена."
 EN_NOTICE = "KuCoin deposit fee unknown. The credited amount is not confirmed."
@@ -245,8 +251,11 @@ class SourceDebitSemanticsTests(AmountCase):
         self.assertEqual(stored["credit"]["status"], "estimated")
         amount = Decimal(stored["amount"])
         fee = Decimal(stored["fee"]["value"])
-        deposit_fee = Decimal(stored["destination"]["depositFee"]["expected"])
+        # Round 14: the fee is charged on the incoming deposit, so the worst credit is the fee-included
+        # scenario's: (W - f) less KuCoin's fee on W - f, the smaller end of the expected fee range.
+        deposit_fee = Decimal(stored["destination"]["depositFee"]["expected"]["min"])
         self.assertGreater(deposit_fee, 0)
+        self.assertEqual(deposit_fee, rate_fee("0.001", amount - fee))
         self.assertEqual(Decimal(stored["credit"]["min"]), amount - fee - deposit_fee)
 
     def test_legacy_amount_is_the_withdrawal_amount(self):

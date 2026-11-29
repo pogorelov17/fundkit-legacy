@@ -702,9 +702,9 @@ class BitgetFeeAndStepPresenceTests(FinalRecheckCase):
 
 
 class MexcIncrementTests(FinalRecheckCase):
-    """MEXC's reference lists `withdrawIntegerMultiple` in its examples (null) but never says what it
-    means. A value is used only where the amount fits every reading of it: a multiple of the value,
-    and, for a whole number, also that many decimal places at most."""
+    """MEXC's reference names `withdrawIntegerMultiple` "Withdraw amount increment" (response table, read
+    2026-11-29) but not its encoding. A value is used only where the amount fits every encoding of it: a
+    multiple of the value, and, for a whole number, also that many decimal places at most."""
 
     def multiple(self, value) -> dict:
         self.reset()
@@ -731,9 +731,10 @@ class MexcIncrementTests(FinalRecheckCase):
                 self.assertEqual(plan.get("status"), "hold", plan)
                 self.assertEqual(self.hold_codes(plan), [code], plan)
                 detail = plan["reasons"][0]["detail"]
-                self.assertNotIn("decimal places", detail.split("does not document")[0], detail)
+                self.assertNotIn("decimal places", detail.split("not its encoding")[0], detail)
         plan = self.multiple("8")
-        self.assertIn("does not document", plan["reasons"][0]["detail"], plan)
+        # Round 14: the meaning is documented ("withdraw amount increment"), the encoding is not.
+        self.assertIn("withdraw amount increment but not its encoding", plan["reasons"][0]["detail"], plan)
         self.assertEqual(self.dispatches(), [])
 
 
