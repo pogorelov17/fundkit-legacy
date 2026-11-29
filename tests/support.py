@@ -507,7 +507,7 @@ def key_check(exchange: str, alias: str) -> dict:
         "binance": "sapiGetAccountApiRestrictions",
         "bybit": "privateGetV5UserQueryApi",
         "okx": "privateGetAccountConfig",
-        "bitget": "privateSpotGetV2SpotAccountInfo",
+        "bitget": "privateUtaGetV3AccountInfo",
         "mexc": "spotPrivateGetAccount",
         "kucoin": "privateGetUserApiKey",
         "gate": "privateAccountGetDetail",

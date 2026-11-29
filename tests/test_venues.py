@@ -21,7 +21,8 @@ from tests.native_support import params_key
 from tests.support import PASSPHRASES
 from tests.test_native import NativeTestCase
 from tests.venue_fixtures import (
-    BITGET_CLASSIC_PROBE,
+    BITGET_INFO,
+    BITGET_SETTINGS,
     CODES,
     CONTRACTS,
     IDS,
@@ -38,6 +39,8 @@ from tests.venue_fixtures import (
     all_evidence,
     all_venue_fixtures,
     bitget_address,
+    bitget_address_key,
+    bitget_settings,
     evidence_file,
     gate_address_row,
     gate_set_addresses,
@@ -292,7 +295,10 @@ class VenueMatrixTests(VenueTestCase):
                 args = stored["args"]
                 self.assertEqual((args["code"], args["network"], args["address"]), ("USDT", code, recipient))
                 self.assertEqual(args.get("tag"), memo(destination, code))
-                expected_params = {"okx": {"fee": fee.split()[0]}, "bitget": {"uta": False}}.get(source, {})
+                expected_params = {
+                    "okx": {"fee": fee.split()[0]},
+                    "bitget": {"uta": True, "accountType": "funding"},
+                }.get(source, {})
                 self.assertEqual(args["params"], expected_params)
                 self.assertEqual(stored["network"]["sourceId"], IDS[source][code])
                 self.assertEqual(stored["network"]["destinationId"], IDS[destination][code])
@@ -414,16 +420,11 @@ class VenueRecipientHoldTests(VenueTestCase):
 
     def test_bitget(self):
         def addr_key(code="BEP20"):
-            return params_key(
-                "call_implicit_get",
-                "privateSpotGetV2SpotWalletDepositAddress",
-                {"coin": "USDT", "chain": IDS["bitget"][code]},
-            )
+            return bitget_address_key(code)
 
         def chain(f, code="BEP20"):
             return next(r for r in fee_of(f)["chains"] if r["chain"] == IDS["bitget"][code])
 
-        uta = params_key("call_implicit_get", "privateUtaGetV3AccountSettings")
         self.run_cases(
             "bitget",
             {
@@ -444,13 +445,15 @@ class VenueRecipientHoldTests(VenueTestCase):
                     lambda f: f[addr_key()]["data"].pop("tag"),
                 ),
                 "bad code": ("BAD_RESPONSE", lambda f: f[addr_key()].update(code="40001")),
-                "unified account": (
+                "switching to classic": (
                     "ACCOUNT_MODE_UNSUPPORTED",
-                    lambda f: f.update({uta: {"code": "00000", "data": {}}}),
+                    lambda f: f.update({BITGET_SETTINGS: bitget_settings("switching")}),
                 ),
-                "mode probe timeout": (
+                "mode read timeout": (
                     "ACCOUNT_MODE_UNREADABLE",
-                    lambda f: f.update({uta: {"__error": {"code": "TIMEOUT", "message": "timeout"}}}),
+                    lambda f: f.update(
+                        {BITGET_SETTINGS: {"__error": {"code": "TIMEOUT", "message": "timeout"}}}
+                    ),
                 ),
                 "address is contract": (
                     "ADDRESS_IS_CONTRACT",
@@ -460,7 +463,6 @@ class VenueRecipientHoldTests(VenueTestCase):
                 ),
             },
         )
-        self.assertIs(BITGET_CLASSIC_PROBE["__error"]["code"], "EXCHANGE_ERROR")
 
     def test_gate(self):
         chains = params_key("call_implicit_get", "publicWalletGetCurrencyChains", {"currency": "USDT"})
@@ -735,7 +737,7 @@ class VenueRouteHoldTests(VenueTestCase):
         chains = [
             call["args"]["params"]["chain"]
             for call in self.calls("call_implicit_get")
-            if call["args"].get("method") == "privateSpotGetV2SpotWalletDepositAddress"
+            if call["args"].get("method") == "privateUtaGetV3AccountDepositAddress"
         ]
         self.assertEqual(set(chains), {"BEP20"})
 
@@ -1497,11 +1499,12 @@ class SourceKeyRightTests(VenueTestCase):
         self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
         return body
 
-    def test_bitget_classic_authorities(self):
-        key = params_key("call_implicit_get", "privateSpotGetV2SpotAccountInfo")
-        self.set_venue("bitget", lambda f: f[key]["data"].update(authorities=["stor", "wtow"]))
+    def test_bitget_uta_permissions(self):
+        self.set_venue(
+            "bitget", lambda f: f[BITGET_INFO]["data"].update(permissions=["uta_mgt", "uta_trade"])
+        )
         self.assert_right("bitget", "SOURCE_KEY_CANNOT_WITHDRAW")
-        self.set_venue("bitget", lambda f: f[key]["data"].pop("authorities"))
+        self.set_venue("bitget", lambda f: f[BITGET_INFO]["data"].pop("permissions"))
         self.assert_right("bitget", "SOURCE_KEY_RIGHT_UNKNOWN")
         self.reset()
         self.fresh_host()

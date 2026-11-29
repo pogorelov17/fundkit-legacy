@@ -276,52 +276,104 @@ def bitget_chain_row(code: str, **fields) -> dict:
     }
 
 
+# Bitget unified trading account (UTA), in the shapes of Bitget's UTA reference (read 2026-11-29):
+# https://www.bitget.com/docs/catalog/account/account-settings (Get Account Info, Get Account Setting),
+# .../deposit-withdrawal (Get Deposit Address) and .../assets-balance (Get Account Funding Assets).
+BITGET_INFO = params_key("call_implicit_get", "privateUtaGetV3AccountInfo")
+BITGET_SETTINGS = params_key("call_implicit_get", "privateUtaGetV3AccountSettings")
+BITGET_FUNDING = params_key("call_implicit_get", "privateUtaGetV3AccountFundingAssets", {"coin": "USDT"})
+
+
+def bitget_address_key(code: str) -> str:
+    return params_key(
+        "call_implicit_get",
+        "privateUtaGetV3AccountDepositAddress",
+        {"coin": "USDT", "chain": IDS["bitget"][code]},
+    )
+
+
 def bitget_address(code: str, **fields) -> dict:
+    """GET /api/v3/account/deposit-address: Bitget's example names the chain in lower case ("erc20")
+    and answers `"tag": null`, `"url": ""`."""
     return {
         "code": "00000",
         "msg": "success",
+        "requestTime": 1730189276579,
         "data": {
             "address": address("bitget", code),
-            "chain": IDS["bitget"][code],
+            "chain": IDS["bitget"][code].lower(),
             "coin": "USDT",
-            "tag": "",
-            "url": "https://example.invalid/address/",
+            "tag": None,
+            "url": "",
             **fields,
         },
     }
 
 
-# A classic account's answer to GET /api/v3/account/settings: Bitget's own statement of the mode
-# (synthetic; worded as the mirror of the 40085 answer pinned ccxt 4.5.85 records for a unified account
-# on the classic API, "You are in Unified Account mode, and the Classic Account API is not supported at
-# this time"). A failure without such a statement is not read as classic.
-BITGET_CLASSIC_PROBE = {
-    "__error": {
-        "code": "EXCHANGE_ERROR",
-        "message": 'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
-        'Account API is not supported at this time"}',
+def bitget_info(**fields) -> dict:
+    """GET /api/v3/account/info (no permission required): the key's `permType` and `permissions`."""
+    return {
+        "code": "00000",
+        "msg": "success",
+        "requestTime": 1744617600000,
+        "data": {
+            "userId": "UID-BITGET-1",
+            "inviterId": "987654321",
+            "parentId": "",
+            "channelCode": "6258",
+            "channel": "official",
+            "ips": "203.0.113.7",
+            "permType": "read-and-write",
+            "permissions": ["uta_mgt", "uta_trade", "withdraw"],
+            "traderType": "not_trader",
+            "regisTime": "1704067200000",
+            **fields,
+        },
     }
-}
-BITGET_SETTINGS = params_key("call_implicit_get", "privateUtaGetV3AccountSettings")
+
+
+def bitget_settings(mode: str = "unified", **fields) -> dict:
+    """GET /api/v3/account/settings (UTA mgt. read): `accountMode` unified, hybrid, upgrading or
+    switching (Bitget's example answers hybrid)."""
+    return {
+        "code": "00000",
+        "msg": "success",
+        "requestTime": 1753787749280,
+        "data": {
+            "uid": "UID-BITGET-1",
+            "accountMode": mode,
+            "assetMode": "multi_assets",
+            "accountLevel": "advanced",
+            "holdMode": "one_way_mode",
+            "stpMode": "none",
+            "deltaSwitch": "no",
+            "repayMode": "manual",
+            "symbolConfigList": [],
+            "coinConfigList": [{"coin": "USDT", "leverage": "6"}],
+            **fields,
+        },
+    }
+
+
+def bitget_funding(available: str = str(BALANCE)) -> dict:
+    """GET /api/v3/account/funding-assets?coin=USDT ("only return the coins with assets")."""
+    return {
+        "code": "00000",
+        "msg": "success",
+        "requestTime": 1750396239013,
+        "data": [{"coin": "USDT", "available": available, "frozen": "0", "balance": available}],
+    }
 
 
 def bitget_fixtures() -> dict:
     fixtures = {
-        params_key("call_implicit_get", "privateSpotGetV2SpotAccountInfo"): {
-            "code": "00000",
-            "data": {"userId": "UID-BITGET-1", "authorities": ["stor", "wtow", "wwow"], "ips": "203.0.113.7"},
-        },
-        params_key("call_implicit_get", "privateUtaGetV3AccountSettings"): BITGET_CLASSIC_PROBE,
+        BITGET_INFO: bitget_info(),
+        BITGET_SETTINGS: bitget_settings(),
         fee_key(): {"info": {"coin": "USDT", "coinId": "2", "chains": [bitget_chain_row(c) for c in CODES]}},
-        params_key("call_read_method", "fetchBalance", {}): {"USDT": {"free": BALANCE}},
+        BITGET_FUNDING: bitget_funding(),
     }
     for code in CODES:
-        key = params_key(
-            "call_implicit_get",
-            "privateSpotGetV2SpotWalletDepositAddress",
-            {"coin": "USDT", "chain": IDS["bitget"][code]},
-        )
-        fixtures[key] = bitget_address(code)
+        fixtures[bitget_address_key(code)] = bitget_address(code)
     return fixtures
 
 
@@ -590,14 +642,17 @@ OWN_KEY = "__FUNDKIT_OWN_APIKEY__"
 
 
 def mexc_key_info(**fields) -> dict:
+    """GET /api/v3/apiKeyInfo in the shape of MEXC's "Query APIKey Info" reference (read 2026-11-29):
+    `status` VALID, DELETE or FROZEN; `permissions` comma-separated; `remainingValidity` in days
+    (-999 permanent, 0 expired, above 0 active); `createTime` a string."""
     return {
         "note": "fundkit",
         "apikey": OWN_KEY,
-        "status": 1,
-        "permissions": ["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_READ", "SPOT_WITHDRAW_WRITE"],
+        "createTime": "2026-08-31T02:22:18.000+00:00",
+        "permissions": "SPOT_ACCOUNT_READ,SPOT_WITHDRAW_READ,SPOT_WITHDRAW_WRITE",
+        "remainingValidity": 66,
         "ipWhiteList": "203.0.113.7",
-        "createTime": 1764300000000,
-        "remainingValidity": 7776000000,
+        "status": "VALID",
         **fields,
     }
 

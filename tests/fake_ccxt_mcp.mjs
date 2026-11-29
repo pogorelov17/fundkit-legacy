@@ -41,7 +41,7 @@ const KEY_CHECKS = {
   binance: ['sapiGetAccountApiRestrictions', 'uid'],
   bybit: ['privateGetV5UserQueryApi', 'userID'],
   okx: ['privateGetAccountConfig', 'uid'],
-  bitget: ['privateSpotGetV2SpotAccountInfo', 'userId'],
+  bitget: ['privateUtaGetV3AccountInfo', 'userId'],
   mexc: ['spotPrivateGetAccount', 'uid'],
   kucoin: ['privateGetUserApiKey', 'uid'],
   gate: ['privateAccountGetDetail', 'user_id'],

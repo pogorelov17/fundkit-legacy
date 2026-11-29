@@ -10,7 +10,8 @@ fixtures of tests/venue_fixtures.py ready:
 - OKX's 24 h withdrawal quota in USD;
 - KuCoin's signed withdrawal quota and its deposit cap;
 - MEXC apiKeyInfo identity and validity;
-- Bitget's account-mode answer;
+- Bitget's unified-account (UTA) answers;
+- OKX's quota and valuation read again right before the withdrawal;
 - WhiteBIT's two deposit minimums;
 - WhiteBIT's entity jurisdiction;
 - Gate's saved (verified) withdrawal address.
@@ -22,11 +23,12 @@ from __future__ import annotations
 
 import json
 
-from tests.native_support import params_key
+from tests.native_support import fee_key, params_key
 from tests.test_evidence_binding import BindingTestCase
 from tests.test_venues import AMOUNT, OKX_CURRENCIES
 from tests.venue_fixtures import (
-    BITGET_CLASSIC_PROBE,
+    BITGET_FUNDING,
+    BITGET_INFO,
     BITGET_SETTINGS,
     MEXC_KEY_INFO,
     OKX_FUNDING,
@@ -37,6 +39,12 @@ from tests.venue_fixtures import (
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
     WHITEBIT_WITHDRAWABLE,
+    address,
+    bitget_address,
+    bitget_address_key,
+    bitget_funding,
+    bitget_info,
+    bitget_settings,
     gate_saved_key,
     gate_saved_row,
     kucoin_currency_key,
@@ -450,7 +458,8 @@ class MexcKeyInfoTests(BindingTestCase):
         cases = {
             "status FROZEN": (mexc_key_info(status="FROZEN"), "SOURCE_KEY_CANNOT_WITHDRAW"),
             "remainingValidity 0": (mexc_key_info(remainingValidity=0), "SOURCE_KEY_CANNOT_WITHDRAW"),
-            "remainingValidity negative": (mexc_key_info(remainingValidity=-1), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            # Not a documented value (-999 is permanent, 0 expired): unknown, never a right.
+            "remainingValidity negative": (mexc_key_info(remainingValidity=-1), "SOURCE_KEY_RIGHT_UNKNOWN"),
             "remainingValidity not a number": (
                 mexc_key_info(remainingValidity="soon"),
                 "SOURCE_KEY_RIGHT_UNKNOWN",
@@ -485,66 +494,382 @@ class MexcKeyInfoTests(BindingTestCase):
         self.assert_nothing_sent()
 
 
-class BitgetAccountModeTests(BindingTestCase):
-    """Bitget is read as classic only on Bitget's own statement of the mode, never on any failure."""
+class MexcKeyStatusTests(BindingTestCase):
+    """MEXC documents apiKeyInfo `status` as VALID, DELETE or FROZEN and `remainingValidity` in days
+    (-999 permanent, 0 expired, above 0 active): only VALID with a documented validity qualifies."""
 
-    def probe(self, answer) -> None:
-        self.set_venue("bitget", lambda f: f.update({BITGET_SETTINGS: answer}))
+    def right(self, answer) -> dict:
+        self.set_venue("mexc", lambda f: f.update({MEXC_KEY_INFO: answer}))
         self.fresh_host()
+        return self.prepare("mexc", "binance", network="BEP20")
 
-    def test_a_failed_settings_read_alone_is_not_classic(self):
+    def test_documented_valid_keys_qualify(self):
         cases = {
-            "AUTH_FAILED": (
-                {
-                    "__error": {
-                        "code": "AUTH_FAILED",
-                        "message": 'bitget {"code":"40012","msg":"apikey/password is incorrect"}',
-                    }
-                },
-                "ACCOUNT_MODE_UNREADABLE",
-            ),
-            "a code with no mode statement": (
-                {"__error": {"code": "EXCHANGE_ERROR", "message": 'bitget {"code":"40084"}'}},
-                "ACCOUNT_MODE_UNREADABLE",
-            ),
-            "permission denied": (
-                {
-                    "__error": {
-                        "code": "PERMISSION_DENIED",
-                        "message": 'bitget {"code":"40014","msg":"Incorrect permissions"}',
-                    }
-                },
-                "ACCOUNT_MODE_UNREADABLE",
-            ),
-            "unified mode statement": (
-                {
-                    "__error": {
-                        "code": "EXCHANGE_ERROR",
-                        "message": 'bitget {"code":"40085","msg":"You are in Unified Account mode, '
-                        'and the Classic Account API is not supported at this time"}',
-                    }
-                },
-                "ACCOUNT_MODE_UNSUPPORTED",
-            ),
-            "settings answered, switching to classic": (
-                {"code": "00000", "data": {"uid": "1", "accountMode": "switching"}},
-                "ACCOUNT_MODE_UNSUPPORTED",
-            ),
+            "VALID, 66 days left (the reference example)": mexc_key_info(),
+            "VALID, permanent (-999)": mexc_key_info(remainingValidity=-999),
+            "VALID, 1 day left": mexc_key_info(remainingValidity=1),
+            "VALID, days as a decimal string": mexc_key_info(remainingValidity="66"),
+            "permissions as a list": mexc_key_info(permissions=["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_WRITE"]),
+        }
+        for name, answer in cases.items():
+            with self.subTest(case=name):
+                body = self.right(answer)
+                self.assertEqual(body.get("status"), "ready", body)
+        self.assert_nothing_sent()
+
+    def test_explicit_negative_or_undocumented_status_and_validity_hold(self):
+        without_validity = {k: v for k, v in mexc_key_info().items() if k != "remainingValidity"}
+        cases = {
+            "DELETE": (mexc_key_info(status="DELETE"), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "FROZEN": (mexc_key_info(status="FROZEN"), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "expired (0 days)": (mexc_key_info(remainingValidity=0), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "status 1": (mexc_key_info(status=1), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status '1'": (mexc_key_info(status="1"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status NORMAL": (mexc_key_info(status="NORMAL"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status ACTIVE": (mexc_key_info(status="ACTIVE"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status ENABLED": (mexc_key_info(status="ENABLED"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status valid (lower case)": (mexc_key_info(status="valid"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status empty": (mexc_key_info(status=""), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity -1": (mexc_key_info(remainingValidity=-1), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity -998": (mexc_key_info(remainingValidity=-998), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity 1.5": (mexc_key_info(remainingValidity=1.5), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity missing": (without_validity, "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity null": (mexc_key_info(remainingValidity=None), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "remainingValidity true": (mexc_key_info(remainingValidity=True), "SOURCE_KEY_RIGHT_UNKNOWN"),
         }
         for name, (answer, code) in cases.items():
             with self.subTest(case=name):
-                self.probe(answer)
-                for source, destination in (("bitget", "okx"), ("okx", "bitget")):
-                    body = self.prepare(source, destination, network="TON")
-                    self.assertEqual(body.get("status"), "hold", body)
-                    self.assertEqual([r["code"] for r in body["reasons"]], [code], body)
+                body = self.right(answer)
+                self.assertEqual(body.get("status"), "hold", body)
+                self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
         self.assert_nothing_sent()
 
-    def test_bitgets_classic_mode_statement_is_classic(self):
-        self.probe(BITGET_CLASSIC_PROBE)
-        for source, destination in (("bitget", "okx"), ("okx", "bitget")):
-            body = self.prepare(source, destination, network="TON")
-            self.assertEqual(body.get("status"), "ready", body)
+
+class OkxQuotaRecheckTests(BindingTestCase):
+    """OKX's USD quota and the valuation behind it are read again in the plan profile before the card
+    and after the approval, right before the withdrawal: a change in the quota figures the card showed,
+    a debit the new figures no longer prove, or a failed read sends nothing and shows no second card."""
+
+    def okx(self, *, quota=None, valuation=None, balances=None, row=None) -> None:
+        def change(fixtures):
+            for entry in fixtures[OKX_CURRENCIES]["data"]:
+                if quota is not None:
+                    entry.update(quota)
+                if row is not None and entry["chain"] == "USDT-BSC":
+                    entry.update(row)
+            if valuation is not None:
+                fixtures[OKX_VALUATION] = valuation
+            if balances is not None:
+                fixtures[OKX_FUNDING] = balances
+
+        self.set_venue("okx", change)
+
+    def prepared(self, decisions, amount: str = AMOUNT):
+        self.host_t3.close()
+        host = self.host_t3 = self.t3(decisions=decisions)
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "binance", "amount": amount, "network": "BEP20"},
+            timeout=120,
+        )
+        self.assertEqual(body.get("status"), "ready", body)
+        return host, body
+
+    def confirm_changing(self, change, amount: str = AMOUNT) -> tuple[dict, object]:
+        def while_open(_params):
+            change()
+            return "approve"
+
+        host, body = self.prepared([while_open], amount)
+        return self.confirm(host, body["planId"]), host
+
+    def assert_not_sent(self, result: dict, host, *, when: str, cards: int, inner: str) -> None:
+        self.assertEqual(len(host.cards), cards, result)
+        self.assertEqual((result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result)
+        self.assertEqual(result.get("when"), when, result)
+        self.assertTrue(result["detail"].startswith(inner), result)
+
+    def test_changed_or_insufficient_after_the_approval_sends_nothing(self):
+        many = {"code": "0", "data": [{"details": {"funding": "1000"}, "totalBal": "1000"}]}
+        cases = {
+            "usedWdQuota went up": (
+                {},
+                lambda: self.okx(quota={"usedWdQuota": "1"}),
+                AMOUNT,
+                "WITHDRAW_QUOTA_CHANGED",
+            ),
+            "wdQuota went down": (
+                {},
+                lambda: self.okx(quota={"wdQuota": "9000000"}),
+                AMOUNT,
+                "WITHDRAW_QUOTA_CHANGED",
+            ),
+            "the valuation no longer proves the debit": (
+                {"quota": {"wdQuota": "25", "usedWdQuota": "0"}},
+                lambda: self.okx(valuation=many),
+                "20",
+                "WITHDRAW_QUOTA_UNPROVEN",
+            ),
+            "funding USDT below the debit": (
+                {},
+                lambda: self.okx(
+                    balances={
+                        "code": "0",
+                        "data": [{"ccy": "USDT", "bal": "10", "frozenBal": "0", "availBal": "10"}],
+                    },
+                    valuation={"code": "0", "data": [{"details": {"funding": "10"}, "totalBal": "10"}]},
+                ),
+                AMOUNT,
+                "INSUFFICIENT_BALANCE",
+            ),
+            "the valuation read fails": (
+                {},
+                lambda: self.okx(valuation={"__error": {"code": "EXCHANGE_ERROR", "message": "x"}}),
+                AMOUNT,
+                "WITHDRAW_QUOTA_UNREADABLE",
+            ),
+            "withdrawals switched off": (
+                {},
+                lambda: self.okx(row={"canWd": False}),
+                AMOUNT,
+                "WITHDRAW_DISABLED",
+            ),
+            "the fee changed": ({}, lambda: self.okx(row={"fee": "0.5"}), AMOUNT, "FEE_CHANGED"),
+        }
+        for name, (start, change, amount, inner) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                if start:
+                    self.okx(**start)
+                before = len(self.dispatches())
+                result, host = self.confirm_changing(change, amount)
+                self.assert_not_sent(result, host, when="after the approval", cards=1, inner=inner)
+                self.assertEqual(len(self.dispatches()), before)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_changed_before_the_card_shows_no_card(self):
+        host, body = self.prepared(["approve"])
+        self.okx(quota={"usedWdQuota": "5"})
+        result = self.confirm(host, body["planId"])
+        self.assert_not_sent(result, host, when="before the card", cards=0, inner="WITHDRAW_QUOTA_CHANGED")
+        self.assertEqual(self.dispatches(), [])
+
+    def test_unchanged_quota_sends_once_after_reading_it_again_in_the_plan_profile(self):
+        host, body = self.prepared(["approve"])
+        calls_before = len(self.calls())
+        result = self.confirm(host, body["planId"])
+        self.assertEqual(result["status"], "sent", result)
+        self.assertEqual(len(self.dispatches()), 1)
+        self.assertEqual(len(host.cards), 1)
+        plan_alias = f"okx-{body['planId'].lower()}"
+        plan_reads = [
+            call["args"]["method"]
+            for call in self.calls()[calls_before:]
+            if call["name"] == "call_implicit_get" and call["args"].get("account") == plan_alias
+        ]
+        # Before the card and after the approval: the quota row, funding USDT, valuation, funding again.
+        for method in (
+            "privateGetAssetCurrencies",
+            "privateGetAssetBalances",
+            "privateGetAssetAssetValuation",
+        ):
+            self.assertEqual(
+                plan_reads.count(method), 2 if method != "privateGetAssetBalances" else 4, plan_reads
+            )
+
+
+class BitgetUnifiedAccountTests(BindingTestCase):
+    """Bitget plans on a unified trading account (UTA) only, from Bitget's documented UTA answers.
+
+    The mode is Bitget's own `accountMode` in a successful GET /api/v3/account/settings: `unified` or
+    `hybrid` qualify, the transitions (`upgrading`, `switching`) hold. A failed read, whatever its
+    wording, never shows a mode, so it is never taken as classic (or as anything else).
+    """
+
+    BOTH_WAYS = (("bitget", "okx"), ("okx", "bitget"))
+
+    def change(self, change) -> None:
+        self.set_venue("bitget", change)
+        self.fresh_host()
+
+    def codes(self, body: dict) -> list[str]:
+        self.assertEqual(body.get("status"), "hold", body)
+        return [reason["code"] for reason in body["reasons"]]
+
+    def stored_args(self, plan_id: str) -> dict:
+        path = self.home / f".local/state/fundkit/plans/{plan_id}.json"
+        return json.loads(path.read_text())["args"]
+
+    def bitget_calls(self) -> list[dict]:
+        return [call["args"] for call in self.calls() if call["args"].get("exchange") == "bitget"]
+
+    def test_unified_and_hybrid_accounts_plan_both_ways_from_documented_answers(self):
+        for mode in ("unified", "hybrid"):
+            with self.subTest(mode=mode):
+                self.reset()
+                self.change(lambda f, mode=mode: f.update({BITGET_SETTINGS: bitget_settings(mode)}))
+                out = self.prepare("bitget", "okx", network="TON")
+                self.assertEqual(out.get("status"), "ready", out)
+                args = self.stored_args(out["planId"])
+                self.assertEqual(args["params"], {"uta": True, "accountType": "funding"}, args)
+                self.assertEqual((args["code"], args["network"]), ("USDT", "TON"))
+                inbound = self.prepare("okx", "bitget", network="TON")
+                self.assertEqual(inbound.get("status"), "ready", inbound)
+                self.assertEqual(inbound["plan"]["recipient"], address("bitget", "TON"))
+                self.assertEqual(inbound["plan"]["memo"], "none")
+                body, is_error = self.address("bitget", "TON")
+                self.assertFalse(is_error, body)
+                self.assertEqual(body.get("status"), "verified", body)
+        methods = {call.get("method") for call in self.bitget_calls()}
+        self.assertTrue(
+            {
+                "privateUtaGetV3AccountInfo",
+                "privateUtaGetV3AccountSettings",
+                "privateUtaGetV3AccountDepositAddress",
+                "privateUtaGetV3AccountFundingAssets",
+            }
+            <= methods,
+            methods,
+        )
+        # The classic (v2) private API is never asked.
+        self.assertFalse([m for m in methods if str(m).startswith("privateSpotGetV2")], methods)
+        address_reads = [
+            call["params"]
+            for call in self.bitget_calls()
+            if call.get("method") == "privateUtaGetV3AccountDepositAddress"
+        ]
+        self.assertEqual(
+            {json.dumps(p, sort_keys=True) for p in address_reads}, {'{"chain": "TON", "coin": "USDT"}'}
+        )
+        funding = [
+            call["params"]
+            for call in self.bitget_calls()
+            if call.get("method") == "privateUtaGetV3AccountFundingAssets"
+        ]
+        self.assertEqual({json.dumps(p, sort_keys=True) for p in funding}, {'{"coin": "USDT"}'})
+        self.assert_nothing_sent()
+
+    def test_transitions_hold(self):
+        for mode in ("upgrading", "switching"):
+            with self.subTest(mode=mode):
+                self.change(lambda f, mode=mode: f.update({BITGET_SETTINGS: bitget_settings(mode)}))
+                for source, destination in self.BOTH_WAYS:
+                    body = self.prepare(source, destination, network="TON")
+                    self.assertEqual(self.codes(body), ["ACCOUNT_MODE_UNSUPPORTED"], body)
+                body, _ = self.address("bitget", "TON")
+                self.assertEqual(
+                    (body.get("error"), body.get("address")), ("ACCOUNT_MODE_UNSUPPORTED", None), body
+                )
+        self.assert_nothing_sent()
+
+    def test_the_mode_is_never_inferred_from_a_failure_or_its_wording(self):
+        def error(code: str, message: str) -> dict:
+            return {"__error": {"code": code, "message": message}}
+
+        cases = {
+            "AUTH_FAILED": error(
+                "AUTH_FAILED", 'bitget {"code":"40012","msg":"apikey/password is incorrect"}'
+            ),
+            "a classic-sounding statement": error(
+                "EXCHANGE_ERROR",
+                'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
+                'Account API is not supported at this time"}',
+            ),
+            "a unified-sounding statement": error(
+                "EXCHANGE_ERROR",
+                'bitget {"code":"40085","msg":"You are in Unified Account mode, and the Classic '
+                'Account API is not supported at this time"}',
+            ),
+            "permission denied": error(
+                "PERMISSION_DENIED", 'bitget {"code":"40014","msg":"Incorrect permissions"}'
+            ),
+            "timeout": error("TIMEOUT", "timeout"),
+            "answered with another code": {"code": "40001", "msg": "x", "data": None},
+            "answered with no accountMode": bitget_settings(accountMode=None),
+            "answered accountMode classic": bitget_settings("classic"),
+            "answered accountMode empty": bitget_settings(""),
+            "answered accountMode in another case": bitget_settings("UNIFIED"),
+            "answered with no data": {"code": "00000", "msg": "success", "data": None},
+        }
+        for name, answer in cases.items():
+            with self.subTest(case=name):
+                self.change(lambda f, answer=answer: f.update({BITGET_SETTINGS: answer}))
+                for source, destination in self.BOTH_WAYS:
+                    body = self.prepare(source, destination, network="TON")
+                    self.assertEqual(self.codes(body), ["ACCOUNT_MODE_UNREADABLE"], body)
+        self.assert_nothing_sent()
+
+    def test_key_permissions_as_documented(self):
+        cases = {
+            "no withdraw permission": (
+                bitget_info(permissions=["uta_mgt", "uta_trade"]),
+                "SOURCE_KEY_CANNOT_WITHDRAW",
+            ),
+            "no permission list": (bitget_info(permissions=None), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "withdraw on a read-only key": (bitget_info(permType="read-only"), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "no UTA management permission": (bitget_info(permissions=["withdraw"]), "KEY_CANNOT_READ"),
+        }
+        for name, (info, code) in cases.items():
+            with self.subTest(case=name):
+                self.change(lambda f, info=info: f.update({BITGET_INFO: info}))
+                body = self.prepare("bitget", "okx", network="TON")
+                if code == "KEY_CANNOT_READ":
+                    # A key-check hold answers as an error body, before any other read.
+                    self.assertEqual((body.get("status"), body.get("error")), ("hold", code), body)
+                else:
+                    self.assertEqual(self.codes(body), [code], body)
+        self.assert_nothing_sent()
+
+    def test_uta_deposit_address_stays_strict(self):
+        def needs_tag(f):
+            for row in f[fee_key()]["info"]["chains"]:
+                row["needTag"] = "true"
+
+        def answer(**fields):
+            return lambda f: f.update({bitget_address_key("TON"): bitget_address("TON", **fields)})
+
+        cases = {
+            "another chain": (answer(chain="ton-other"), "WRONG_CHAIN"),
+            "another coin": (answer(coin="USDC"), "WRONG_COIN"),
+            "tag missing": (lambda f: f[bitget_address_key("TON")]["data"].pop("tag"), "MEMO_FIELD_MISSING"),
+            "tag null where a tag is required": (needs_tag, "MEMO_REQUIRED_MISSING"),
+            "answered with another code": (
+                lambda f: f[bitget_address_key("TON")].update(code="40001"),
+                "BAD_RESPONSE",
+            ),
+        }
+        for name, (change, code) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.change(change)
+                body = self.prepare("okx", "bitget", network="TON")
+                self.assertEqual(self.codes(body), [code], body)
+        # BEP20: Bitget's address row says bsc where its coin row says BEP20; not the same name.
+        self.reset()
+        self.change(lambda f: f.update({bitget_address_key("BEP20"): bitget_address("BEP20", chain="bsc")}))
+        body = self.prepare("okx", "bitget", network="BEP20")
+        self.assertEqual(self.codes(body), ["WRONG_CHAIN"], body)
+        # The documented lower-case chain and the coin row's upper-case one are the same name.
+        self.reset()
+        self.change(lambda f: f.update({bitget_address_key("BEP20"): bitget_address("BEP20", chain="BEP20")}))
+        self.assertEqual(self.prepare("okx", "bitget", network="BEP20").get("status"), "ready")
+        self.assert_nothing_sent()
+
+    def test_only_the_funding_account_pays(self):
+        cases = {
+            "no USDT on funding": {"code": "00000", "msg": "success", "data": []},
+            "funding below the debit": bitget_funding("10"),
+            "read fails": {"__error": {"code": "EXCHANGE_ERROR", "message": "x"}},
+            "two USDT rows": {
+                "code": "00000",
+                "data": bitget_funding()["data"] * 2,
+            },
+        }
+        for name, answer in cases.items():
+            with self.subTest(case=name):
+                self.change(lambda f, answer=answer: f.update({BITGET_FUNDING: answer}))
+                body = self.prepare("bitget", "okx", network="TON")
+                self.assertEqual(self.codes(body), ["INSUFFICIENT_BALANCE"], body)
         self.assert_nothing_sent()
 
 

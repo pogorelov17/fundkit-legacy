@@ -889,8 +889,8 @@ class RealVenueTests(RealCcxtMcpTests):
         cases = [
             ("okx", "BEP20", "/api/v5/asset/deposit-address", {"ccy": "USDT"}),
             ("okx", "TON", "/api/v5/asset/deposit-address", {"ccy": "USDT"}),
-            ("bitget", "TON", "/api/v2/spot/wallet/deposit-address", {"coin": "USDT", "chain": "TON"}),
-            ("bitget", "BEP20", "/api/v2/spot/wallet/deposit-address", {"coin": "USDT", "chain": "BEP20"}),
+            ("bitget", "TON", "/api/v3/account/deposit-address", {"coin": "USDT", "chain": "TON"}),
+            ("bitget", "BEP20", "/api/v3/account/deposit-address", {"coin": "USDT", "chain": "BEP20"}),
             ("gate", "BEP20", "/api/v4/wallet/deposit_address", {"currency": "USDT"}),
             ("gate", "TON", "/api/v4/wallet/deposit_address", {"currency": "USDT"}),
             ("kucoin", "BEP20", "/api/v3/deposit-addresses", {"currency": "USDT", "chain": "bsc"}),
@@ -992,11 +992,13 @@ class RealVenueTests(RealCcxtMcpTests):
                 "bitget",
                 "okx",
                 "TON",
-                "/api/v2/spot/wallet/withdrawal",
+                "/api/v3/account/withdrawal",
                 {
                     "coin": "USDT",
                     "chain": "TON",
                     "size": "25",
+                    "transferType": "on_chain",
+                    "accountType": "funding",
                     "address": venue_address("okx", "TON"),
                     "tag": venue_memo("okx", "TON"),
                 },
@@ -1190,6 +1192,117 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         self.assertEqual(body["sent"], [floor + 1, floor + 2])
         self.assertEqual(body["done"], [floor + 1, floor + 2])
         self.assertEqual(body["refused"], "no turn")
+
+    def test_real_bitget_unified_account_plans_both_ways_on_the_documented_wire(self):
+        """Bitget UTA: the v3 key, mode, address and funding reads go out as Bitget documents them, both
+        directions plan, and no classic (v2) private endpoint is asked."""
+        host = self.host()
+        for source, destination in (("bitget", "okx"), ("okx", "bitget")):
+            with self.subTest(route=(source, destination)):
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": "TON"},
+                    timeout=240,
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "ready", body)
+        self.assertEqual(body["plan"]["recipient"], venue_address("bitget", "TON"))
+        wire = [line for line in self.wire() if line["id"] == "bitget"]
+        signed = {(line["method"], line["path"]) for line in wire if line["signed"]}
+        self.assertEqual(
+            signed,
+            {
+                ("GET", "/api/v3/account/info"),
+                ("GET", "/api/v3/account/settings"),
+                ("GET", "/api/v3/account/deposit-address"),
+                ("GET", "/api/v3/account/funding-assets"),
+            },
+        )
+        self.assertEqual(
+            [line["query"] for line in self.requests_of("bitget", "/api/v3/account/deposit-address")],
+            [{"coin": "USDT", "chain": "TON"}],
+        )
+        self.assertIn(
+            {"coin": "USDT"},
+            [line["query"] for line in self.requests_of("bitget", "/api/v3/account/funding-assets")],
+        )
+        self.assertFalse(
+            [
+                line
+                for line in wire
+                if line["path"].startswith(("/api/v2/spot/account", "/api/v2/spot/wallet"))
+            ]
+        )
+        self.assertEqual(self.posts(), [])
+
+    def test_real_bitget_failed_mode_read_is_never_classic(self):
+        """Pinned ccxt reads any failed settings call as classic (handleUTAAndParams); fundkit does not."""
+        self.set_answer(
+            "bitget",
+            "/api/v3/account/settings",
+            {
+                "__throw": "ExchangeError",
+                "message": 'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
+                'Account API is not supported at this time"}',
+            },
+        )
+        host = self.host()
+        for source, destination in (("bitget", "okx"), ("okx", "bitget")):
+            with self.subTest(route=(source, destination)):
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": "TON"},
+                    timeout=240,
+                )
+                self.assertEqual(body["status"], "hold", body)
+                self.assertEqual([r["code"] for r in body["reasons"]], ["ACCOUNT_MODE_UNREADABLE"], body)
+        self.assertFalse(self.requests_of("bitget", "/api/v3/account/deposit-address"))
+        self.assertEqual(self.posts(), [])
+
+    def okx_plan(self, decisions):
+        host = self.host(decisions=decisions)
+        body, is_error, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertFalse(is_error, body)
+        self.assertEqual(body["status"], "ready", body)
+        return host, body
+
+    def test_real_okx_quota_is_read_again_before_the_withdrawal(self):
+        host, body = self.okx_plan(["approve"])
+        start = len(self.wire())
+        result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
+        okx = [line for line in self.wire()[start:] if line["id"] == "okx"]
+        order = [(line["method"], line["path"]) for line in okx]
+        post = order.index(("POST", "/api/v5/asset/withdrawal"))
+        before = order[:post]
+        # Read twice (before the card, after the approval) in the plan profile, all before the POST.
+        self.assertEqual(before.count(("GET", "/api/v5/asset/asset-valuation")), 2, order)
+        self.assertGreaterEqual(before.count(("GET", "/api/v5/asset/currencies")), 2, order)
+        self.assertIn(
+            {"ccy": "USD"},
+            [line["query"] for line in okx[:post] if line["path"] == "/api/v5/asset/asset-valuation"],
+        )
+        self.assertEqual(order[post + 1 :], [])
+
+    def test_real_okx_quota_used_while_the_card_is_open_sends_nothing(self):
+        def while_open(_params):
+            answer = real_venue_answers.okx()["/api/v5/asset/currencies"]
+            for row in answer["data"]:
+                row["usedWdQuota"] = "1"
+            self.set_answer("okx", "/api/v5/asset/currencies", answer)
+            return "approve"
+
+        host, body = self.okx_plan([while_open])
+        result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        self.assertEqual((result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result)
+        self.assertEqual(result["when"], "after the approval", result)
+        self.assertTrue(result["detail"].startswith("WITHDRAW_QUOTA_CHANGED"), result)
+        self.assertEqual(len(host.cards), 1)
+        self.assertEqual(self.posts(), [])
 
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()

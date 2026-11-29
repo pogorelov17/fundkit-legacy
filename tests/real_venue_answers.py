@@ -18,6 +18,10 @@ from tests.venue_fixtures import (
     VENUES,
     WHITEBIT_DOCUMENTED_WITHDRAWABLE,
     address,
+    bitget_address,
+    bitget_funding,
+    bitget_info,
+    bitget_settings,
     gate_address_row,
     gate_chain_row,
     gate_saved_row,
@@ -74,20 +78,12 @@ def okx() -> dict:
 
 
 def bitget_deposit_address(code: str) -> dict:
-    return {
-        "code": "00000",
-        "msg": "success",
-        "data": {
-            "address": address("bitget", code),
-            "chain": IDS["bitget"][code],
-            "coin": "USDT",
-            "tag": "",
-            "url": "https://example.invalid/address/",
-        },
-    }
+    """GET /api/v3/account/deposit-address, as Bitget's UTA reference shows it (lower-case chain)."""
+    return bitget_address(code)
 
 
 def bitget(code: str = "TON") -> dict:
+    """A Bitget unified trading account, in the shapes of Bitget's UTA reference (read 2026-11-29)."""
     return {
         "/api/v2/spot/public/coins": {
             "code": "00000",
@@ -101,28 +97,17 @@ def bitget(code: str = "TON") -> dict:
                 }
             ],
         },
-        # A classic account's answer: Bitget's own statement of the mode (synthetic wording, see
-        # tests/venue_fixtures.py BITGET_CLASSIC_PROBE). ccxt reads any failure as classic; fundkit
-        # needs the statement.
-        "/api/v3/account/settings": {
-            "__throw": "ExchangeError",
-            "message": 'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
-            'Account API is not supported at this time"}',
-        },
+        # Bitget's own mode statement: a successful settings read with accountMode. ccxt's loadMarkets
+        # also reads it (handleUTAAndParams) and then loads the UTA instruments.
+        "/api/v3/account/settings": bitget_settings("unified"),
+        "/api/v3/market/instruments": {"code": "00000", "msg": "success", "data": []},
+        # The classic market lists, which ccxt loads when its own settings probe fails.
         "/api/v2/spot/public/symbols": {"code": "00000", "data": []},
         "/api/v2/margin/currencies": {"code": "00000", "data": []},
         "/api/v2/mix/market/contracts": {"code": "00000", "data": []},
-        "/api/v2/spot/account/info": {
-            "code": "00000",
-            "data": {"userId": "UID-REAL-BITGET", "authorities": ["stor", "wtow", "wwow"], "ips": ""},
-        },
-        "/api/v2/spot/wallet/deposit-address": bitget_deposit_address(code),
-        "/api/v2/spot/account/assets": {
-            "code": "00000",
-            "data": [
-                {"coin": "USDT", "available": FREE, "frozen": "0", "locked": "0", "limitAvailable": "0"}
-            ],
-        },
+        "/api/v3/account/info": bitget_info(userId="UID-REAL-BITGET", ips=""),
+        "/api/v3/account/deposit-address": bitget_deposit_address(code),
+        "/api/v3/account/funding-assets": bitget_funding(FREE),
     }
 
 
@@ -240,14 +225,15 @@ def mexc(code: str = "BEP20") -> dict:
             "balances": [{"asset": "USDT", "free": FREE, "locked": "0"}],
             "permissions": ["SPOT"],
         },
+        # MEXC "Query APIKey Info": status VALID, comma-separated permissions, validity in days.
         "/api/v3/apiKeyInfo": {
             "note": "fundkit",
             "apikey": "__ACCESS_KEY__",
-            "status": 1,
-            "permissions": ["SPOT_ACCOUNT_READ", "SPOT_WITHDRAW_READ", "SPOT_WITHDRAW_WRITE"],
+            "createTime": "2026-08-31T02:22:18.000+00:00",
+            "permissions": "SPOT_ACCOUNT_READ,SPOT_WITHDRAW_READ,SPOT_WITHDRAW_WRITE",
+            "remainingValidity": 66,
             "ipWhiteList": "",
-            "createTime": 1764300000000,
-            "remainingValidity": 7776000000,
+            "status": "VALID",
         },
         "/api/v3/capital/deposit/address": [
             {
