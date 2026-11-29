@@ -662,3 +662,84 @@ process.stdout.write(JSON.stringify(log));
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BitgetClassicLowLevelTests(SessionTestCase):
+    """The low-level guide's Bitget classic path (v2 key check, v2 deposit address, guarded withdrawal
+    with {"uta": false}) is forwarded as on the base, with the same role limits and the native form, next
+    to the UTA (v3) endpoints the native tools use."""
+
+    V2_KEY = "privateSpotGetV2SpotAccountInfo"
+    V2_ADDRESS = "privateSpotGetV2SpotWalletDepositAddress"
+    V3_KEY = "privateUtaGetV3AccountInfo"
+    V3_ADDRESS = "privateUtaGetV3AccountDepositAddress"
+
+    def read(self, host, alias: str, method: str, params: dict | None = None):
+        arguments = {"exchange": "bitget", "account": alias, "method": method}
+        if params is not None:
+            arguments["params"] = params
+        return host.tool(
+            "fundkit_read", {"alias": alias, "tool": "call_implicit_get", "arguments": arguments}
+        )
+
+    def test_classic_guide_reads_and_guarded_withdrawal_are_forwarded_by_role(self):
+        terminal = self.session(
+            "--writes",
+            "--max-transfer",
+            "300",
+            "--passphrase",
+            "bitget",
+            passphrases={"bitget": PASSPHRASES["bitget"]},
+        )
+        host = self.host()
+        for role in ("deposit-only", "source"):
+            _, is_error = host.tool("fundkit_connect", {"exchange": "bitget", "role": role})
+            self.assertFalse(is_error)
+        address = {"coin": "USDT", "chain": "TRC20"}
+
+        # Deposit-only: the v2 address read waits for a key check, then is forwarded; it never withdraws.
+        body, _ = self.read(host, "bitget-dst", self.V2_ADDRESS, address)
+        self.assertEqual(body["error"], "KEY_CHECK_REQUIRED", body)
+        self.assertIn(self.V2_KEY, body["message"])
+        self.assertIn(self.V3_KEY, body["message"])
+        body, is_error = self.read(host, "bitget-dst", self.V2_KEY)
+        self.assertFalse(is_error, body)
+        body, is_error = self.read(host, "bitget-dst", self.V2_ADDRESS, address)
+        self.assertFalse(is_error, body)
+        self.assertEqual(body["data"]["method"], self.V2_ADDRESS)
+        body, is_error = self.read(host, "bitget-dst", self.V3_ADDRESS, address)
+        self.assertFalse(is_error, body)  # the UTA address read is forwarded on the same role
+        classic = withdraw_args("bitget-dst")
+        classic["params"] = {"uta": False}
+        body, is_error = host.tool(
+            "fundkit_write", {"alias": "bitget-dst", "tool": "withdraw", "arguments": classic}
+        )
+        self.assertTrue(is_error)
+        self.assertEqual(body["error"], "ROLE_DENIED")
+
+        # Source: the withdrawal waits for the v2 key check, the source never reads a recipient, and the
+        # classic withdrawal goes through the native form once the human accepts.
+        write = withdraw_args("bitget-src")
+        write["params"] = {"uta": False}
+        body, _ = host.tool("fundkit_write", {"alias": "bitget-src", "tool": "withdraw", "arguments": write})
+        self.assertEqual(body["error"], "KEY_CHECK_REQUIRED", body)
+        body, is_error = self.read(host, "bitget-src", self.V2_KEY)
+        self.assertFalse(is_error, body)
+        body, _ = self.read(host, "bitget-src", self.V2_ADDRESS, address)
+        self.assertEqual(body["error"], "ROLE_DENIED", body)
+        host.form_answer = "decline"
+        body, _ = host.tool("fundkit_write", {"alias": "bitget-src", "tool": "withdraw", "arguments": write})
+        self.assertEqual(body["code"], "CONFIRM_DECLINED", body)
+        self.assertEqual(self.events("dispatch"), [])
+        host.form_answer = "accept"
+        body, is_error = host.tool(
+            "fundkit_write", {"alias": "bitget-src", "tool": "withdraw", "arguments": write}
+        )
+        self.assertFalse(is_error, body)
+        dispatched = self.events("dispatch")
+        self.assertEqual(len(dispatched), 1, dispatched)
+        self.assertEqual(dispatched[0]["args"]["params"], {"uta": False})
+        self.assertEqual(len(host.forms), 2)
+        forwarded = {call["args"]["method"] for call in self.calls("call_implicit_get")}
+        self.assertEqual(forwarded, {self.V2_KEY, self.V2_ADDRESS, self.V3_ADDRESS})
+        self.assert_no_leaks(host.all_text(), terminal.text)
