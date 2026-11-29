@@ -1,11 +1,11 @@
 """Round 15, finding 4: OKX's USD quota is turned into USDT with a conservative unit value that keeps
 every figure's own printed precision, the denominator included.
 
-One USDT is worth at most (funding USD + one unit of its last digit) / (availBal USDT − one unit of its
-last digit), and the remaining quota is (wdQuota − ulp) − (usedWdQuota + ulp). With funding "100.00",
+One USDT is worth at most (funding USD + one unit of its last digit) / (availBal USDT - one unit of its
+last digit), and the remaining quota is (wdQuota - ulp) - (usedWdQuota + ulp). With funding "100.00",
 availBal "100", wdQuota "50.00" and usedWdQuota "0.00":
-    remaining = 49.98, unit ≤ 100.01 / 99, cap = floor12(49.98 × 99 / 100.01) = 49.475252474752.
-Round 14 divided by the full availBal (100), proving floor12(49.98 × 100 / 100.01) = 49.975002499750.
+    remaining = 49.98, unit <= 100.01 / 99, cap = floor12(49.98 x 99 / 100.01) = 49.475252474752.
+Round 14 divided by the full availBal (100), proving floor12(49.98 x 100 / 100.01) = 49.975002499750.
 The same bound applies at prepare and at both rechecks. Expected figures are computed here with Decimal,
 never read from lib/. Everything is synthetic; nothing reaches a venue.
 """
