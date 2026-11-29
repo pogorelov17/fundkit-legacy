@@ -10,6 +10,7 @@ tests/real_ccxt_recorder.mjs replaces ccxt's transport with a recorder, so nothi
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import itertools
 import json
@@ -56,9 +57,9 @@ RECORDER = ROOT / "tests" / "real_ccxt_recorder.mjs"
 UIDS = {"okx": "UID-REAL-OKX", "bybit": "UID-REAL-BYBIT"}
 # The real T3 thread: 10 USDT from Bybit (fee 0.15 on top) to Binance on BSC.
 TEN_TO_BINANCE = {"from": "bybit", "to": "binance", "amount": "10", "network": "BSC"}
-_EVM = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"
+_EVM = "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60"
 _TRON = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
-_TON = "EQD" + "_" * 42 + "0vo"
+_TON = "UQBBzOKPcIAx1O8WAbNSNcekQmrPN9sicdjiPXPhpeHqnNoN"
 # Binance's documented raw address rows on four chains (synthetic explorer pages; only
 # `https://bscscan.com/token/` appears in Binance's docs example).
 # code: (Binance id, Bybit id, contract, contractAddressUrl, list `coin`, address, memo, explorer url)
@@ -350,7 +351,7 @@ class RealPlanFormTests(RealCcxtMcpTests):
     def test_real_form_is_matched_and_shown_once_and_nothing_leaves(self):
         self.unlock_from_card()
 
-        recipient = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"
+        recipient = "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60"
         for decision in ("decline", "approve"):
             with self.subTest(decision=decision):
                 host = T3Host(self.host_env, decisions=[decision])
@@ -394,7 +395,7 @@ class RealPlanFormTests(RealCcxtMcpTests):
             "fundkit_deposit_address", {"exchange": "binance", "network": "BSC"}, timeout=120
         )
         self.assertFalse(is_error, body)
-        self.assertEqual(body["address"], "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60")
+        self.assertEqual(body["address"], "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60")
         self.assertEqual((body["network"]["code"], body["network"]["venueId"]), ("BEP20", "BSC"))
         self.assertEqual(body["memo"]["value"], None)
         self.assertTrue(body["qr"]["verified"])
@@ -438,7 +439,7 @@ class RealPlanFormTests(RealCcxtMcpTests):
         plan, is_error, _ = resume(host, chosen)
         self.assertFalse(is_error, plan)
         self.assertEqual(plan["status"], "ready", plan)
-        self.assertEqual(plan["plan"]["recipient"], "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60")
+        self.assertEqual(plan["plan"]["recipient"], "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60")
 
         result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": plan["planId"]}, timeout=180)
         self.assertEqual((result["status"], result["sent"]), ("not-sent", False), result)
@@ -473,7 +474,7 @@ class RealPlanFormTests(RealCcxtMcpTests):
         self.assertEqual(plan["fee"], "0.15 USDT (on top)")
         self.assertEqual((plan["amount"], plan["debit"], plan["credit"]), ("10 USDT", "10.15", "10"))
         self.assertEqual(plan["available"], "812.44 USDT in funding")
-        self.assertEqual(plan["recipient"], "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60")
+        self.assertEqual(plan["recipient"], "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60")
         self.assertEqual(plan["destinationMinimum"], "unknown")
         self.assertEqual((body["minimumNotice"], plan["destinationMinimumBasis"]), (NOTICE, NOTICE))
         self.assertIn(NOTICE, body["next"]["how"])
@@ -903,7 +904,7 @@ class RealVenueTests(RealCcxtMcpTests):
         self.assert_no_files_with_secrets()
 
     def test_real_withdrawals_carry_each_venues_own_chain_id_and_nothing_leaves(self):
-        bsc = "0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60"  # the recorder's Binance BSC address
+        bsc = "0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60"  # the recorder's Binance BSC address
         # source, destination, network, withdrawal path, the fields ccxt built (body or query)
         cases = [
             (
@@ -1702,3 +1703,60 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
                 self.assertEqual(result["credit"]["status"], "unknown", result)
         self.assert_no_files_with_secrets()
+
+    def test_real_kucoin_cap_binds_the_deposit_before_a_known_fee(self):
+        """Round 13: KuCoin's maxDeposit binds the deposit reaching its address before its fee, also with
+        a known rate. A 40 USDT OKX debit with KuCoin's BEP20 rate 0.01: a cap just under the largest
+        deposit appearing while the card is open sends nothing (the credit after the fee is below the cap,
+        and before the fix the withdrawal POST was built); the same cap at prepare holds."""
+        answers = real_venue_answers.all_answers()
+        for chain in answers["kucoin"]["/api/v3/currencies/USDT"]["data"]["chains"]:
+            if chain["chainId"] == "bsc":
+                chain["depositFeeRate"] = "0.01"
+                chain["depositTierFee"] = None
+        (self.home / "recorder-venues.json").write_text(json.dumps(answers))
+        capped = copy.deepcopy(answers["kucoin"]["/api/v3/currencies/USDT"])
+        plan_box = {}
+
+        def cap_appears(_params):
+            stored = json.loads(plan_box["file"].read_text())
+            high = Decimal(stored["onChain"]["max"])
+            self.assertLess(Decimal(stored["credit"]["max"]), high - Decimal("0.000001"))
+            for chain in capped["data"]["chains"]:
+                if chain["chainId"] == "bsc":
+                    chain["maxDeposit"] = str(high - Decimal("0.000001"))
+            self.set_answer("kucoin", "/api/v3/currencies/USDT", capped)
+            return "approve"
+
+        host = self.host(decisions=[cap_appears])
+        args = {"from": "okx", "to": "kucoin", "amount": "40", "amountType": "debit", "network": "BEP20"}
+        body, _, _ = host.tool_full("fundkit_transfer_prepare", args, timeout=240)
+        self.assertEqual(body.get("status"), "ready", body)
+        plan_box["file"] = self.home / f".local/state/fundkit/plans/{body['planId']}.json"
+        result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        self.assertEqual(
+            (result["status"], result["reason"]), ("not-sent", "DESTINATION_RECHECK_FAILED"), result
+        )
+        self.assertEqual(result["when"], "after the approval", result)
+        self.assertIn("ABOVE_DEPOSIT_MAX: ", result["detail"], result)
+        self.assertEqual(len(host.cards), 1)
+        self.assertEqual(self.posts(), [])
+        held, _, _ = host.tool_full("fundkit_transfer_prepare", args, timeout=240)
+        self.assertEqual([r["code"] for r in held.get("reasons", [])], ["ABOVE_DEPOSIT_MAX"], held)
+        self.assertEqual(self.posts(), [])
+
+    def test_real_malformed_arguments_reach_no_venue(self):
+        """Round 13: an amountType that is null or a list, or a misspelt amount_type, is refused before any
+        request reaches a venue on the real parser."""
+        host = self.host(decisions=[])
+        before = len(self.wire())
+        for args, code in (
+            ({"from": "okx", "to": "kucoin", "amount": "40", "amountType": None}, "AMOUNT_TYPE_INVALID"),
+            ({"from": "okx", "to": "kucoin", "amount": "40", "amountType": ["debit"]}, "AMOUNT_TYPE_INVALID"),
+            ({"from": "okx", "to": "kucoin", "amount": "40", "amount_type": "debit"}, "ARGS_INVALID"),
+        ):
+            with self.subTest(args=args):
+                body, is_error, _ = host.tool_full("fundkit_transfer_prepare", args, timeout=120)
+                self.assertTrue(is_error, body)
+                self.assertEqual(body["error"], code, body)
+        self.assertEqual(len(self.wire()), before)

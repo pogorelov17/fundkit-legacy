@@ -15,6 +15,7 @@ import json
 import time
 from pathlib import Path
 
+from tests.chain_addresses import evm_address, ton_address, tron_address
 from tests.native_support import (
     BINANCE_BSC,
     BINANCE_TON,
@@ -71,26 +72,16 @@ TON_MEMOS = {
     "whitebit": "0048565488244493",
 }
 
-_BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-_URLSAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-
-
-def _digits(seed: str, alphabet: str, count: int) -> str:
-    data = b""
-    counter = 0
-    while len(data) < count:
-        data += hashlib.sha256(f"{seed}/{counter}".encode()).digest()
-        counter += 1
-    return "".join(alphabet[byte % len(alphabet)] for byte in data[:count])
-
 
 def address(venue: str, code: str) -> str:
-    """A synthetic deposit address of the chain's format (one EVM address for BEP20 and ERC20)."""
+    """A synthetic, valid mainnet deposit address of the chain's format (tests/chain_addresses.py): an
+    EIP-55 EVM address (one for BEP20 and ERC20), a base58check Tron address, a non-bounceable TON
+    address on workchain 0."""
     if code in ("BEP20", "ERC20"):
-        return "0x" + hashlib.sha256(f"evm/{venue}".encode()).hexdigest()[:40]
+        return evm_address(venue)
     if code == "TRC20":
-        return "T" + _digits(f"tron/{venue}", _BASE58, 33)
-    return "EQ" + _digits(f"ton/{venue}", _URLSAFE, 46)
+        return tron_address(venue)
+    return ton_address(venue)
 
 
 def memo(venue: str, code: str) -> str | None:

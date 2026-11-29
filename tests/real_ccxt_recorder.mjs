@@ -45,7 +45,7 @@ const KEY_HEADERS = [
 ];
 // Query parameters that only sign a request; they are not recorded.
 const SIGNING_PARAMS = new Set(['signature', 'timestamp', 'recvWindow']);
-const BINANCE_BSC = '0x1b6C0d8D0aF0A3a0b6F6e4E5bC6a7F2d3C4e5F60';
+const BINANCE_BSC = '0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60';
 const KEY_CHECK_ANSWERS = {
   '/api/v5/account/config': { code: '0', data: [{ uid: 'UID-REAL-OKX', perm: 'read_only,withdraw' }] },
   '/v5/user/query-api': {
