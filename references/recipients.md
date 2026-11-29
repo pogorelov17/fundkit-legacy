@@ -314,9 +314,13 @@ for every X ≤ A · M / T. The stable figures are decimal strings of limited pr
 takes A one unit of its last printed digit lower and T one unit higher; whatever rounding WhiteBIT
 applies, the exact figures lie inside:
 
-- account bound = ⌊(A − ulp(A)) · M / (T + ulp(T))⌋;
-- with nothing held back (L = 0 and A = T exactly), (c) follows from (a) alone: the value of X is at
-  most the value of M USDT, at most T = A, so the bound is M.
+- account bound = ⌊(A − ulp(A)) · M / (T + ulp(T))⌋, in every case. With nothing held back as printed
+  (L = 0 and A = T) the margins still apply: a hold below the last printed digit prints as 0, so the
+  bound stays below M, and no USDT is ever taken as one stable-coin unit. The whole main balance is
+  therefore never proven withdrawable.
+- figures that contradict each other are not read: A or L above T, L + A above T by more than their
+  printed precision, or T printed as 0 while M or `assets.USDT` is positive (a positive USDT amount has
+  a positive value). These hold `WITHDRAWABLE_UNREADABLE`.
 
 Outcomes, all through `fundkit_transfer_prepare`:
 
@@ -325,7 +329,7 @@ Outcomes, all through `fundkit_transfer_prepare`:
 | X ≤ min(M − P, `assets.USDT`) and X ≤ the account bound | `ready` (`conditional` only on the enrollment facts); the plan shows `withdrawable` and keeps every figure in `sourceFacts.withdrawable` |
 | X above M − P or above `assets.USDT` (deposits held, too little USDT) | `INSUFFICIENT_BALANCE` |
 | X within those, above the account bound | `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN`: not shown as withdrawable; a smaller amount, or the same once the deposits are confirmed, can be planned |
-| a read fails or answers outside the documented shape (a non-string figure, A or L above T, P above M, no USDT entry on the main balance) | `WITHDRAWABLE_UNREADABLE` |
+| a read fails or answers outside the documented shape (a non-string figure, A or L above T, L + A above T, T 0 with USDT held, P above M, no USDT entry on the main balance) | `WITHDRAWABLE_UNREADABLE` |
 | M or P changed between reads 1 and 3 | `READS_DISAGREE` |
 
 **WhiteBIT's own example**, the partially locked account (`totalBalanceStable` 795.738,

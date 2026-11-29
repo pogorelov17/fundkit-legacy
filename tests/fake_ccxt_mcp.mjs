@@ -18,11 +18,17 @@
 //     answers its items in turn);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
 //     answers call_implicit_get / call_read_method in ccxt-mcp's envelope {ok, data}; a value
-//     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call.
+//     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call;
+//   * a result larger than ccxt-mcp's 80000-character budget is cut the way ccxt-mcp cuts it.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { typedRead } from '../lib/venues/typed-reads.mjs';
+
+// The ccxt implicit method of the endpoint behind each narrowed public typed read.
+const IMPLICIT_OF = { 'whitebit:usdtAsset': 'v4PublicGetAssets', 'whitebit:usdtFees': 'v4PublicGetFee' };
 
 const HOME = process.env.HOME || '/nonexistent';
 const EVENTS_PATH = path.join(HOME, 'fake-ccxt-events.jsonl');
@@ -146,12 +152,37 @@ function fixture(tool, args) {
 // answers with the key it was asked about); the session redacts it on the way out.
 const OWN_KEY = '"__FUNDKIT_OWN_APIKEY__"';
 
+// ccxt-mcp 0.1.3's result budget (js/format.js MAX_RESULT_CHARS and toContent): a list is halved
+// until it fits, anything else too large is replaced by a truncation marker. The fake does the same,
+// so a payload the real server cannot return in full is lost here too.
+const MAX_RESULT_CHARS = 80000;
+
+function fitted(body) {
+  if (JSON.stringify(body).length <= MAX_RESULT_CHARS) return body;
+  if (Array.isArray(body.data)) {
+    let items = body.data;
+    while (items.length > 1) {
+      items = items.slice(0, Math.max(1, Math.floor(items.length / 2)));
+      const candidate = { ...body, data: items, meta: { ...body.meta, truncated: true } };
+      if (JSON.stringify(candidate).length <= MAX_RESULT_CHARS) return candidate;
+    }
+  }
+  return {
+    ...body,
+    data: {
+      truncated: true,
+      reason: 'the payload exceeds the host tool-result size limit and cannot be returned in full',
+    },
+    meta: { ...body.meta, truncated: true },
+  };
+}
+
 function envelope(data) {
   if (data && typeof data === 'object' && data.__error) {
     return textResult({ ok: false, error: { retryable: false, ...data.__error } }, true);
   }
   const text = JSON.stringify(data ?? null).replaceAll(OWN_KEY, JSON.stringify(credential('APIKEY') ?? ''));
-  return textResult({ ok: true, data: JSON.parse(text), meta: { exchange } });
+  return textResult(fitted({ ok: true, data: JSON.parse(text), meta: { exchange } }));
 }
 
 /** The call as recorded: a key the session adds to a request (MEXC accessKey) only as its hash. */
@@ -289,6 +320,13 @@ async function callTool(name, args) {
       // The profile host's typed reads (lib/session/ccxt-host.mjs), answered from fixtures keyed
       // "fundkit_typed_read:<read>"; {"__sequence": [...]} answers its items in turn, then the last.
       let data = fixture(name, { method: args.read });
+      // A narrowed public read (`select`) answers from the raw list fixture of the same endpoint,
+      // narrowed by fundkit's own selection, as the profile host does before serializing.
+      const spec = typedRead(exchange, args.read);
+      if (data === undefined && spec?.select) {
+        const raw = fixture('call_implicit_get', { method: IMPLICIT_OF[`${exchange}:${args.read}`] });
+        if (raw !== undefined) data = raw?.__error ? raw : spec.select(raw);
+      }
       if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
         const key = `typed:${args.read}`;
         const count = sequenceCounts.get(key) ?? 0;

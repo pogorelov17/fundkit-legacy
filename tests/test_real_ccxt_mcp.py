@@ -39,7 +39,14 @@ from tests.support import (
 )
 from tests.test_manual import MANUAL
 from tests.test_native import NOTICE
-from tests.venue_fixtures import IDS, gate_evidence, whitebit_evidence, write_evidence
+from tests.venue_fixtures import (
+    IDS,
+    gate_evidence,
+    whitebit_asset,
+    whitebit_evidence,
+    whitebit_fee_row,
+    write_evidence,
+)
 from tests.venue_fixtures import address as venue_address
 from tests.venue_fixtures import memo as venue_memo
 
@@ -1193,4 +1200,38 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         )
         self.assertEqual(body["status"], "hold", body)
         self.assertEqual([reason["code"] for reason in body["reasons"]], ["OUTBOUND_CHAIN_UNVERIFIED"])
+        self.assertEqual(self.posts(), [])
+
+    def test_real_whitebit_long_public_lists_are_narrowed_before_serialization(self):
+        """600 other currencies (about 206 KB of fee rows) around the USDT rows: both directions plan."""
+        assets = {"USDT": whitebit_asset()}
+        fees = {f"USDT ({code})": whitebit_fee_row(code) for code in ("TRC20", "BEP20", "ERC20", "TON")}
+        for index in range(600):
+            ticker = f"TKN{index:04d}"
+            assets[ticker] = whitebit_asset(name=f"Token {index}")
+            fees[f"{ticker} (ERC20)"] = whitebit_fee_row("ERC20", ticker=ticker, name=f"Token {index}")
+        # The USDT rows last, after every other currency, in both lists.
+        assets = dict(sorted(assets.items(), key=lambda item: item[0] == "USDT"))
+        fees = dict(sorted(fees.items(), key=lambda item: item[0].startswith("USDT (")))
+        self.assertGreater(len(json.dumps(fees)), 200_000)
+        self.set_answer("whitebit", "/api/v4/public/assets", assets)
+        self.set_answer("whitebit", "/api/v4/public/fee", fees)
+        host = self.host()
+        for source, destination in (("whitebit", "binance"), ("okx", "whitebit")):
+            with self.subTest(route=(source, destination)):
+                body, is_error, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": source, "to": destination, "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "ready", body)
+        address, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "whitebit", "network": "BEP20"}, timeout=240
+        )
+        self.assertFalse(is_error, address)
+        self.assertEqual(address["status"], "verified", address)
+        # The full lists were read from WhiteBIT (plain GETs); nothing was written.
+        self.assertTrue(self.requests_of("whitebit", "/api/v4/public/fee"))
+        self.assertTrue(self.requests_of("whitebit", "/api/v4/public/assets"))
         self.assertEqual(self.posts(), [])

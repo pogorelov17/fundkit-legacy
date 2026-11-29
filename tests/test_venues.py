@@ -1099,11 +1099,12 @@ class WhiteBitRouteTests(VenueTestCase):
         self.assertEqual(plan["debit"], "25")
         self.assertEqual(plan["credit"], "24.95")
         self.assertEqual(plan["available"], "500 USDT in main")
-        # Nothing held back: the account limit cannot bind below the main balance (812.44).
+        # Nothing held back as printed: the rounding margins still apply, so the bound is
+        # (5000 - 1) * 812.44 / (5000 + 1), below the main balance (812.44); free USDT (500) decides.
         self.assertEqual(
             plan["withdrawable"],
-            "500 USDT proven withdrawable now (free 500, account bound 812.44; read automatically, read "
-            "again before sending)",
+            "500 USDT proven withdrawable now (free 500, account bound 812.115088982203; read "
+            "automatically, read again before sending)",
         )
         facts = {item["fact"] for item in body["conditions"]}
         # One-time enrollment facts only; the amount is read live.
@@ -1123,8 +1124,10 @@ class WhiteBitRouteTests(VenueTestCase):
         self.assertEqual(stored["sourceFacts"]["withdrawable"]["pendingDeposit"], "0")
         # The amount came from the two typed reads (main balance before and after), not ccxt's balance.
         reads = [call["args"] for call in self.calls() if call["name"] == "fundkit_typed_read"]
+        # The public lists come narrowed to USDT (usdtAsset, usdtFees) through the same typed-read tool.
         self.assertEqual(
-            [item["read"] for item in reads], ["mainBalance", "withdrawableBalance", "mainBalance"]
+            [item["read"] for item in reads],
+            ["usdtAsset", "usdtFees", "mainBalance", "withdrawableBalance", "mainBalance"],
         )
         self.assertEqual(self.whitebit_calls("fetchBalance"), [])
         unique = "fundkit" + body["planId"].replace("-", "")
