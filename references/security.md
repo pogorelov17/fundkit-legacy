@@ -626,7 +626,7 @@ server once ([install](ccxt-mcp.md#install)); then, per account:
 | Binance (`binance`) | `apiKey`, `secret` | `BINANCE_APIKEY`, `BINANCE_SECRET` | `enableReading: true` |
 | Bybit (`bybit`) | `apiKey`, `secret` | `BYBIT_APIKEY`, `BYBIT_SECRET` | `isMaster: true` (Bybit serves deposit addresses only to main-account keys) |
 | OKX (`okx`) | `apiKey`, `secret`, `password` (API passphrase) | `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | `perm` includes `read_only` |
-| Bitget (`bitget`) | `apiKey`, `secret`, `password` | `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | a successful read (report `authorities`) |
+| Bitget (`bitget`) | `apiKey`, `secret`, `password` | `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | a unified trading account (UTA); v3 `account/info` `permissions` include `uta_mgt` (report `permType` and `permissions`) |
 | WhiteBIT (`whitebit`) | `apiKey`, `secret` | `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | no key read exists: say so |
 | MEXC (`mexc`) | `apiKey`, `secret` | `MEXC_APIKEY`, `MEXC_SECRET` | `SPOT_WITHDRAW_READ` among the key's rights (MEXC's deposit-address read needs it); no read shows the rights (`canWithdraw` in `GET /api/v3/account` is an account flag), so the setup record names them |
 | KuCoin (`kucoin`) | `apiKey`, `secret`, `password` | `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | `permission` includes `General` |
@@ -643,7 +643,7 @@ venue's API key page; confirm them there once and record them in the setup recor
 | Binance | Enable Withdrawals (Binance requires an IP restriction for it); `enableInternalTransfer` or universal transfer only if A moves funds first | `permitsUniversalTransfer: true` |
 | Bybit | `readOnly: 0`, `Wallet: Withdraw` (plus `AccountTransfer` if needed), main account | `readOnly: 0`, `Wallet: AccountTransfer` |
 | OKX | `perm` includes `withdraw` | `perm` includes `trade` (OKX grants transfers with trade) |
-| Bitget | an authority naming withdrawal | an authority naming transfer |
+| Bitget | UTA: `withdraw` in `permissions` on a `read-and-write` key | an authority naming transfer |
 | MEXC | setup record key rights `SPOT_ACCOUNT_READ`, `SPOT_WITHDRAW_READ`, `SPOT_WITHDRAW_WRITE` | setup record key rights `SPOT_TRANSFER_READ` and `SPOT_TRANSFER_WRITE` |
 | KuCoin | `permission` includes `Withdrawal` | `permission` includes `Transfer`; proof is operator or manual ([transfer proof](exchanges.md#transfer-proof)) |
 | Gate | withdrawal right per the setup record (the key read has no permission fields) | transfer right per the setup record |
@@ -922,7 +922,7 @@ Expect `version: "0.1.3"`, `ccxtVersion: "4.5.84"`, an empty `configProblems`,
 | Bybit deposit address (Scenario 1) | read, main account; profile with `funds` and `dryRun` ([above](#bybit-deposit-profile)) | main-account key (Bybit's own requirement) |
 | recipient read, any venue (Scenario 1, and B in Scenario 2) | read; profile with `funds` and `dryRun` ([venue profiles](#venue-profiles)) | MEXC: `SPOT_WITHDRAW_READ` (and `SPOT_ACCOUNT_READ` for `apiKeyInfo`); Gate and WhiteBIT: provisioning consent |
 | internal transfer | read + internal transfer; [money-moving registration](#money-moving-registrations) | IP allowlist recommended |
-| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit. Native tools: Bitget `wwow` in `authorities`, MEXC `SPOT_WITHDRAW_WRITE` in `apiKeyInfo`, Gate and WhiteBIT `key.withdraw: true` in the operator's evidence file |
+| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit. Native tools: Bitget UTA `withdraw` in v3 `account/info` `permissions` (`read-and-write`), MEXC `SPOT_WITHDRAW_WRITE` in `apiKeyInfo` (status `VALID`), Gate and WhiteBIT `key.withdraw: true` in the operator's evidence file |
 | Hyperliquid | no key needed | public address only |
 
 Also: `maxTransferValue` and `maxDailyValue` in the profile, `implicitWrites` off, `confirm`
