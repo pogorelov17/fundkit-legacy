@@ -66,6 +66,8 @@ def binance_row(network: str, contract: str, **fields) -> dict:
         "depositEnable": True,
         "withdrawEnable": True,
         "withdrawMax": "9999999",
+        # Binance's reference example shows `busy` as a JSON boolean on every network row.
+        "busy": False,
         **fields,
     }
 

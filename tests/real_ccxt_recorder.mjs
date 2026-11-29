@@ -74,6 +74,7 @@ const KEY_CHECK_ANSWERS = {
           contractAddressUrl: 'https://bscscan.com/token/',
           depositEnable: true,
           withdrawEnable: true,
+          busy: false,
           withdrawFee: '0.29',
           withdrawMin: '10',
           withdrawMax: '9999999',
