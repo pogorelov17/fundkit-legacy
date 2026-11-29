@@ -25,15 +25,20 @@ import json
 from tests.test_evidence_binding import BindingTestCase
 from tests.test_venues import AMOUNT, OKX_CURRENCIES
 from tests.venue_fixtures import (
+    BITGET_CLASSIC_PROBE,
+    BITGET_SETTINGS,
+    MEXC_KEY_INFO,
     OKX_FUNDING,
     OKX_TRADING,
     OKX_VALUATION,
+    OWN_KEY,
     WHITEBIT_ASSETS,
     WHITEBIT_FEES,
     WHITEBIT_MAIN,
     WHITEBIT_WITHDRAWABLE,
     kucoin_currency_key,
     kucoin_quota_key,
+    mexc_key_info,
     whitebit_allowlist_entry,
     whitebit_asset,
     whitebit_fee_row,
@@ -402,4 +407,137 @@ class KuCoinQuotaAndCapTests(BindingTestCase):
         self.fresh_host()
         body = self.prepare("okx", "kucoin", network="BEP20")
         self.assertEqual([r["code"] for r in body["reasons"]], ["DESTINATION_FIELD_UNREADABLE"], body)
+        self.assert_nothing_sent()
+
+
+FOREIGN_MEXC_KEY = "mx0vglFOREIGNKEY0123456789abcdef"
+
+
+class MexcKeyInfoTests(BindingTestCase):
+    """MEXC apiKeyInfo: the one valid entry about this key decides; frozen, expired or foreign hold."""
+
+    def right(self, answer) -> dict:
+        self.set_venue("mexc", lambda f: f.update({MEXC_KEY_INFO: answer}))
+        self.fresh_host()
+        return self.prepare("mexc", "binance", network="BEP20")
+
+    def codes(self, body: dict) -> list[str]:
+        self.assertEqual(body.get("status"), "hold", body)
+        return [reason["code"] for reason in body["reasons"]]
+
+    def test_matching_identity_in_either_field_shape_wins(self):
+        accessed = mexc_key_info()
+        accessed["accessKey"] = accessed.pop("apikey")
+        cases = {
+            "apikey": mexc_key_info(),
+            "accessKey": accessed,
+            "both fields, the same own key": mexc_key_info(accessKey=OWN_KEY),
+            "a list with another key first": [mexc_key_info(apikey=FOREIGN_MEXC_KEY), mexc_key_info()],
+        }
+        for name, answer in cases.items():
+            with self.subTest(case=name):
+                body = self.right(answer)
+                self.assertEqual(body.get("status"), "ready", body)
+                self.assertNotIn(FOREIGN_MEXC_KEY, json.dumps(body))
+        self.assert_nothing_sent()
+
+    def test_frozen_expired_invalid_or_foreign_keys_hold(self):
+        cases = {
+            "status FROZEN": (mexc_key_info(status="FROZEN"), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "remainingValidity 0": (mexc_key_info(remainingValidity=0), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "remainingValidity negative": (mexc_key_info(remainingValidity=-1), "SOURCE_KEY_CANNOT_WITHDRAW"),
+            "remainingValidity not a number": (
+                mexc_key_info(remainingValidity="soon"),
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+            ),
+            "status unknown": (mexc_key_info(status=7), "SOURCE_KEY_RIGHT_UNKNOWN"),
+            "status missing": (
+                {k: v for k, v in mexc_key_info().items() if k != "status"},
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+            ),
+            "own apikey, foreign accessKey": (
+                mexc_key_info(accessKey=FOREIGN_MEXC_KEY),
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+            ),
+            "foreign key only, in accessKey": (
+                {
+                    **{k: v for k, v in mexc_key_info().items() if k != "apikey"},
+                    "accessKey": FOREIGN_MEXC_KEY,
+                },
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+            ),
+            "no identity field": (
+                {k: v for k, v in mexc_key_info().items() if k != "apikey"},
+                "SOURCE_KEY_RIGHT_UNKNOWN",
+            ),
+            "two entries for this key": ([mexc_key_info(), mexc_key_info()], "SOURCE_KEY_RIGHT_UNKNOWN"),
+        }
+        for name, (answer, code) in cases.items():
+            with self.subTest(case=name):
+                body = self.right(answer)
+                self.assertEqual(self.codes(body), [code], body)
+                self.assertNotIn(FOREIGN_MEXC_KEY, json.dumps(body))
+        self.assert_nothing_sent()
+
+
+class BitgetAccountModeTests(BindingTestCase):
+    """Bitget is read as classic only on Bitget's own statement of the mode, never on any failure."""
+
+    def probe(self, answer) -> None:
+        self.set_venue("bitget", lambda f: f.update({BITGET_SETTINGS: answer}))
+        self.fresh_host()
+
+    def test_a_failed_settings_read_alone_is_not_classic(self):
+        cases = {
+            "AUTH_FAILED": (
+                {
+                    "__error": {
+                        "code": "AUTH_FAILED",
+                        "message": 'bitget {"code":"40012","msg":"apikey/password is incorrect"}',
+                    }
+                },
+                "ACCOUNT_MODE_UNREADABLE",
+            ),
+            "a code with no mode statement": (
+                {"__error": {"code": "EXCHANGE_ERROR", "message": 'bitget {"code":"40084"}'}},
+                "ACCOUNT_MODE_UNREADABLE",
+            ),
+            "permission denied": (
+                {
+                    "__error": {
+                        "code": "PERMISSION_DENIED",
+                        "message": 'bitget {"code":"40014","msg":"Incorrect permissions"}',
+                    }
+                },
+                "ACCOUNT_MODE_UNREADABLE",
+            ),
+            "unified mode statement": (
+                {
+                    "__error": {
+                        "code": "EXCHANGE_ERROR",
+                        "message": 'bitget {"code":"40085","msg":"You are in Unified Account mode, '
+                        'and the Classic Account API is not supported at this time"}',
+                    }
+                },
+                "ACCOUNT_MODE_UNSUPPORTED",
+            ),
+            "settings answered, switching to classic": (
+                {"code": "00000", "data": {"uid": "1", "accountMode": "switching"}},
+                "ACCOUNT_MODE_UNSUPPORTED",
+            ),
+        }
+        for name, (answer, code) in cases.items():
+            with self.subTest(case=name):
+                self.probe(answer)
+                for source, destination in (("bitget", "okx"), ("okx", "bitget")):
+                    body = self.prepare(source, destination, network="TON")
+                    self.assertEqual(body.get("status"), "hold", body)
+                    self.assertEqual([r["code"] for r in body["reasons"]], [code], body)
+        self.assert_nothing_sent()
+
+    def test_bitgets_classic_mode_statement_is_classic(self):
+        self.probe(BITGET_CLASSIC_PROBE)
+        for source, destination in (("bitget", "okx"), ("okx", "bitget")):
+            body = self.prepare(source, destination, network="TON")
+            self.assertEqual(body.get("status"), "ready", body)
         self.assert_nothing_sent()

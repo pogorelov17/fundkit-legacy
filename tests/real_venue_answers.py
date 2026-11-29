@@ -99,9 +99,14 @@ def bitget(code: str = "TON") -> dict:
                 }
             ],
         },
-        # ccxt itself reads a failed v3 settings call as a classic account; so does fundkit, for an
-        # exchange error answer.
-        "/api/v3/account/settings": {"__throw": "ExchangeError", "message": 'bitget {"code":"40084"}'},
+        # A classic account's answer: Bitget's own statement of the mode (synthetic wording, see
+        # tests/venue_fixtures.py BITGET_CLASSIC_PROBE). ccxt reads any failure as classic; fundkit
+        # needs the statement.
+        "/api/v3/account/settings": {
+            "__throw": "ExchangeError",
+            "message": 'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
+            'Account API is not supported at this time"}',
+        },
         "/api/v2/spot/public/symbols": {"code": "00000", "data": []},
         "/api/v2/margin/currencies": {"code": "00000", "data": []},
         "/api/v2/mix/market/contracts": {"code": "00000", "data": []},

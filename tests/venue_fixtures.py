@@ -288,9 +288,18 @@ def bitget_address(code: str, **fields) -> dict:
     }
 
 
+# A classic account's answer to GET /api/v3/account/settings: Bitget's own statement of the mode
+# (synthetic; worded as the mirror of the 40085 answer pinned ccxt 4.5.85 records for a unified account
+# on the classic API, "You are in Unified Account mode, and the Classic Account API is not supported at
+# this time"). A failure without such a statement is not read as classic.
 BITGET_CLASSIC_PROBE = {
-    "__error": {"code": "EXCHANGE_ERROR", "message": 'bitget {"code":"40084","msg":"classic account"}'}
+    "__error": {
+        "code": "EXCHANGE_ERROR",
+        "message": 'bitget {"code":"40084","msg":"You are in Classic Account mode, and the Unified '
+        'Account API is not supported at this time"}',
+    }
 }
+BITGET_SETTINGS = params_key("call_implicit_get", "privateUtaGetV3AccountSettings")
 
 
 def bitget_fixtures() -> dict:
