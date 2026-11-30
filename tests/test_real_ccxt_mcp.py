@@ -2380,3 +2380,171 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                     self.assertEqual(body["memo"]["value"], venue_memo("whitebit", code))
         self.restore_answers()
         self.assertEqual(self.posts(), [])
+
+    # ----------------------------------------------------------------- round 21 (USDT-scoped lists)
+
+    def okx_list_with(self, path: str, member, where: str, tag: str) -> dict:
+        """OKX's answer at `path` with one more member, first or last (`msg` makes each answer distinct)."""
+        answer = copy.deepcopy(real_venue_answers.okx()[path])
+        rows = answer["data"]
+        answer["data"] = (
+            [copy.deepcopy(member), *rows] if where == "first" else [*rows, copy.deepcopy(member)]
+        )
+        answer["msg"] = tag
+        return answer
+
+    def okx_list_holds(self, host, error: str, detail: str) -> None:
+        """A held lookup has no address, no QR and no image; the inbound prepare holds; no card."""
+        body, is_error, result = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "okx", "network": "BEP20"}, timeout=180
+        )
+        self.assertTrue(is_error, body)
+        self.assertEqual(body["error"], error, body)
+        self.assertIn(detail, body["message"], body)
+        self.assertIsNone(body.get("address"), body)
+        self.assertIsNone(body.get("qr"), body)
+        self.assertEqual([item for item in result["content"] if item["type"] != "text"], [], result)
+        self.assertNotIn(venue_address("okx", "BEP20"), json.dumps(result), result)
+
+    def okx_inbound_holds(self, host, error: str, detail: str) -> None:
+        body = self.real_prepare(host, "mexc", "okx")
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual([r["code"] for r in body["reasons"]], [error], body)
+        self.assertIn(detail, body["reasons"][0]["detail"], body)
+
+    def okx_list_members(self, row: dict) -> dict:
+        without = {key: value for key, value in row.items() if key != "ccy"}
+        return {
+            "null": None,
+            "zero": 0,
+            "false": False,
+            "empty string": "",
+            "string USDT": "USDT",
+            "BTC row": {**row, "ccy": "BTC"},
+            "ccy absent": without,
+            "ccy lower case": {**row, "ccy": "usdt"},
+        }
+
+    def test_real_okx_currency_list_members_must_all_be_usdt_rows(self):
+        """Round 21: every asset/currencies member is an object with ccy exactly USDT, wherever it stands; at
+        the lookup, at the inbound prepare, and in the destination's fresh facts after a valid recipient."""
+        path = "/api/v5/asset/currencies"
+        bsc = next(row for row in real_venue_answers.okx()[path]["data"] if row["chain"] == "USDT-BSC")
+        host = self.host()
+        # ccxt's own market load reads this endpoint once per profile, before fundkit's first read (see
+        # test_real_okx_cold_profile_with_a_non_object_currency_member_shows_nothing); a verified lookup
+        # loads it first, so each case below reaches fundkit's own reads.
+        body, is_error = self.real_lookup(host, "okx", "BEP20")
+        self.assertFalse(is_error, body)
+        for name, member in self.okx_list_members(bsc).items():
+            for where in ("first", "last"):
+                with self.subTest(member=name, where=where):
+                    tag = f"currencies {name} {where}"
+                    self.set_answer("okx", path, self.okx_list_with(path, member, where, tag))
+                    self.okx_list_holds(host, "BAD_RESPONSE", "currency list")
+                    self.okx_inbound_holds(host, "BAD_RESPONSE", "currency list")
+                    # The recipient reads a valid list; the destination's own fresh read carries the member.
+                    valid = {**real_venue_answers.okx()[path], "msg": f"valid {tag}"}
+                    bad = self.okx_list_with(path, member, where, f"fresh {tag}")
+                    self.set_answer("okx", path, {"__sequence": [valid, bad]})
+                    before = len(self.requests_of("okx", path))
+                    self.okx_inbound_holds(host, "BAD_RESPONSE", "currency list")
+                    self.assertEqual(len(self.requests_of("okx", path)) - before, 2)
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_raw_address_members_must_all_be_usdt_rows(self):
+        """Round 21: the gated read (first) answers the valid list; the independent raw read (second) carries
+        a member that is not exactly a USDT row, first or last: WRONG_COIN at the lookup and the prepare."""
+        path = "/api/v5/asset/deposit-address"
+        base = real_venue_answers.okx()[path]
+        bsc = next(row for row in base["data"] if row["chain"] == "USDT-BSC")
+        host = self.host()
+        for name, member in self.okx_list_members(bsc).items():
+            for where in ("first", "last"):
+                with self.subTest(member=name, where=where):
+                    for step, check in (("lookup", self.okx_list_holds), ("prepare", self.okx_inbound_holds)):
+                        tag = f"raw {name} {where} {step}"
+                        valid = {**base, "msg": f"gated {tag}"}
+                        self.set_answer(
+                            "okx", path, {"__sequence": [valid, self.okx_list_with(path, member, where, tag)]}
+                        )
+                        before = len(self.requests_of("okx", path))
+                        check(host, "WRONG_COIN", "OKX address row")
+                        self.assertEqual(len(self.requests_of("okx", path)) - before, 2)
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_valid_multichain_lists_verify(self):
+        """Controls: four chains (plus an unrouted USDT chain in both lists) verify on every chain, with
+        BEP20 and ERC20 sharing one address, and the inbound prepare is ready."""
+        currencies, addresses = "/api/v5/asset/currencies", "/api/v5/asset/deposit-address"
+        host = self.host()
+        for name in ("default", "with an unrouted USDT chain"):
+            self.restore_answers()
+            if name != "default":
+                answers = real_venue_answers.okx()
+                polygon = {**answers[currencies]["data"][1], "chain": "USDT-Polygon"}
+                self.set_answer(
+                    "okx",
+                    currencies,
+                    {**answers[currencies], "data": [polygon, *answers[currencies]["data"]]},
+                )
+                row = {**answers[addresses]["data"][1], "chain": "USDT-Polygon", "addr": "0x" + "7" * 40}
+                self.set_answer(
+                    "okx", addresses, {**answers[addresses], "data": [*answers[addresses]["data"], row]}
+                )
+            for code in ("TRC20", "BEP20", "ERC20", "TON"):
+                with self.subTest(answer=name, network=code):
+                    body, is_error = self.real_lookup(host, "okx", code)
+                    self.assertFalse(is_error, body)
+                    self.assertEqual(body["status"], "verified", body)
+                    self.assertEqual(body["address"], venue_address("okx", code))
+            with self.subTest(answer=name, case="prepare"):
+                body = self.real_prepare(host, "mexc", "okx")
+                self.assertEqual(body["status"], "ready", body)
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_cold_profile_with_a_non_object_currency_member_shows_nothing(self):
+        """Observed pinned behaviour, not fundkit's check: on a fresh profile, ccxt 4.5.85 loads its markets
+        and currencies from asset/currencies before fundkit's first read, and its parser throws on a member
+        that is not an object. The lookup is an error with no address, no QR and no image, the prepare holds
+        with no plan, nothing is sent, and a new host with the valid list verifies again."""
+        path = "/api/v5/asset/currencies"
+
+        def on_a_fresh_host(call):
+            host = self.host()
+            try:
+                return call(host)
+            finally:
+                host.close()
+
+        def lookup(host):
+            return host.tool_full(
+                "fundkit_deposit_address", {"exchange": "okx", "network": "BEP20"}, timeout=180
+            )
+
+        for where in ("first", "last"):
+            with self.subTest(where=where):
+                self.set_answer("okx", path, self.okx_list_with(path, None, where, f"cold {where}"))
+                body, is_error, result = on_a_fresh_host(lookup)
+                self.assertTrue(is_error, body)
+                self.assertIsNone(body.get("address"), body)
+                self.assertIsNone(body.get("qr"), body)
+                self.assertEqual([item for item in result["content"] if item["type"] != "text"], [], result)
+                self.assertNotIn(venue_address("okx", "BEP20"), json.dumps(result), result)
+                body, _, _ = on_a_fresh_host(
+                    lambda host: host.tool_full(
+                        "fundkit_transfer_prepare",
+                        {"from": "mexc", "to": "okx", "amount": "25", "network": "BEP20"},
+                        timeout=240,
+                    )
+                )
+                self.assertEqual((body.get("status"), body.get("dispatch")), ("hold", "none"), body)
+                self.assertNotIn("planId", body, body)
+                self.restore_answers()
+                body, is_error, _ = on_a_fresh_host(lookup)
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["address"], venue_address("okx", "BEP20"))
+        self.assertEqual(self.posts(), [])
