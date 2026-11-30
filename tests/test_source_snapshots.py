@@ -555,3 +555,150 @@ class OkxFundingShapeTests(RepairCase):
         self.assertEqual(sent["body"]["plan"]["available"], "50 USDT in funding", sent["body"]["plan"])
         self.assertEqual(len(self.dispatches()), 1)
         self.assert_scoped(okx_balance_reads(self.calls())[start:], 9)
+
+
+# --------------------------------------------------------------------------------------- round 20
+def aggregate(funding: str) -> dict:
+    """One `asset-valuation?ccy=USD` aggregate (OKX v5 "Get account asset valuation")."""
+    return {
+        "details": {"classic": "0", "earn": "0", "funding": funding, "trading": "0"},
+        "totalBal": funding,
+        "ts": "1764300000000",
+    }
+
+
+ARBITER_CAP = cap("50.00", "0.00", "100.00", "100")  # 49.475252474752: the 100.00 aggregate alone
+TRADING_100 = {
+    "code": "0",
+    "data": [{"details": [{"ccy": "USDT", "eq": "100.00", "eqUsd": "100.00"}], "totalEq": "100.00"}],
+}
+# Successful valuation answers whose `data` is not exactly one aggregate, or whose one aggregate shows no
+# decimal `details.funding`: none of them proves the quota, in either order of its rows.
+UNUSABLE_VALUATIONS = {
+    "conflict 100 then 300": rows(aggregate("100.00"), aggregate("300.00")),
+    "conflict 300 then 100": rows(aggregate("300.00"), aggregate("100.00")),
+    "identical pair": rows(aggregate("100.00"), aggregate("100.00")),
+    "three aggregates": rows(aggregate("100.00"), aggregate("100.00"), aggregate("100.00")),
+    "null companion after": rows(aggregate("100.00"), None),
+    "null companion before": rows(None, aggregate("100.00")),
+    "empty companion after": rows(aggregate("100.00"), {}),
+    "companion without funding before": rows({"details": {}, "ts": "1764300000000"}, aggregate("100.00")),
+    "malformed companion funding after": rows(aggregate("100.00"), aggregate("1e2")),
+    "string companion after": rows(aggregate("100.00"), "100.00"),
+    "empty": rows(),
+    "one null aggregate": rows(None),
+    "one empty aggregate": rows({}),
+    "details null": rows({**aggregate("100.00"), "details": None}),
+    "details a list": rows({**aggregate("100.00"), "details": [{"funding": "100.00"}]}),
+    "funding a number": rows({**aggregate("100.00"), "details": {"funding": 100}}),
+    "funding missing": rows({**aggregate("100.00"), "details": {"trading": "0"}}),
+    "aggregate a list": rows([aggregate("100.00")]),
+}
+
+
+class OkxValuationAggregateTests(RepairCase):
+    """Round 20 (arbiter-upheld): `asset-valuation?ccy=USD` must answer exactly one usable aggregate before
+    its `details.funding` bounds the unit value of USDT. The arbiter's case: 25 USDT (debit up to 25.02) from
+    100 USDT in funding, 50.00 USD quota, 0.00 used, no trading bound, and two same-timestamp aggregates
+    with funding 100.00 and 300.00. Taking the first gave ready (cap 49.475252474752) in one order and
+    WITHDRAW_QUOTA_UNPROVEN in the other; any count other than one, identical or not, now holds
+    WITHDRAW_QUOTA_UNREADABLE at prepare and at both rechecks, and nothing is sent."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fresh_host()
+
+    def okx(self, valuation: dict, *, trading: dict | None = None) -> None:
+        def change(f):
+            for row in f[OKX_CURRENCIES]["data"]:
+                row.update(wdQuota="50.00", usedWdQuota="0.00")
+            f[OKX_FUNDING] = funding_answer("100", "100")
+            f[OKX_VALUATION] = valuation
+            if trading is not None:
+                f[OKX_TRADING] = trading
+
+        self.set_venue("okx", change)
+
+    def prepared(self, amount: str = "25") -> dict:
+        self.fresh_host()
+        return self.prepare("okx", "binance", network="BEP20", amount=amount)
+
+    def test_two_conflicting_aggregates_hold_in_either_order(self):
+        for name in ("conflict 100 then 300", "conflict 300 then 100"):
+            for trading in (None, TRADING_100):
+                with self.subTest(order=name, trading=trading is not None):
+                    self.reset()
+                    self.okx(UNUSABLE_VALUATIONS[name], trading=trading)
+                    body = self.prepared()
+                    self.assertEqual(body.get("status"), "hold", body)
+                    self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+                    self.assertIn("asset-valuation", body["reasons"][0]["detail"], body)
+        self.assert_nothing_sent()
+
+    def test_every_unusable_valuation_holds(self):
+        for name, valuation in UNUSABLE_VALUATIONS.items():
+            with self.subTest(valuation=name):
+                self.reset()
+                self.okx(valuation)
+                body = self.prepared()
+                self.assertEqual(body.get("status"), "hold", body)
+                self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+        self.assert_nothing_sent()
+
+    def test_conflicting_aggregates_around_the_card_send_nothing(self):
+        for name in ("conflict 100 then 300", "conflict 300 then 100"):
+            with self.subTest(order=name):
+                self.boundary(
+                    "okx",
+                    "binance",
+                    lambda name=name: self.okx(UNUSABLE_VALUATIONS[name]),
+                    inner="WITHDRAW_QUOTA_UNREADABLE",
+                    reason="SOURCE_RECHECK_FAILED",
+                    setup=lambda: self.okx(rows(aggregate("100.00"))),
+                    network="BEP20",
+                    amount="25",
+                )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_controls(self):
+        self.assertEqual(ARBITER_CAP, Decimal("49.475252474752"))
+        # The valid 100.00 aggregate alone: ready with its own cap.
+        self.okx(rows(aggregate("100.00")))
+        ready = self.prepared()
+        self.assertEqual(ready.get("status"), "ready", ready)
+        self.assertIn(f"{ARBITER_CAP} USDT", ready["plan"]["withdrawQuota"], ready["plan"])
+        # The valid 300.00 aggregate alone proves at most 16.49... USDT: unproven.
+        self.reset()
+        self.okx(rows(aggregate("300.00")))
+        held = self.prepared()
+        self.assertEqual(self.hold_codes(held), ["WITHDRAW_QUOTA_UNPROVEN"], held)
+        # A failed read and an error code stay unreadable, with no fallback to the trading bound.
+        for name, valuation in (
+            ("failed read", {"__error": {"code": "EXCHANGE_ERROR", "message": "x"}}),
+            ("error code", {"code": "50011", "msg": "Too Many Requests", "data": []}),
+        ):
+            with self.subTest(control=name):
+                self.reset()
+                self.okx(valuation, trading=TRADING_100)
+                body = self.prepared()
+                self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+        # The valid 300.00 aggregate with a valid independent trading bound (eq = eqUsd = 100.00):
+        # min(300.01 / 99, 100.01 / 99.99) is the trading one, so 49.98 * 99.99 / 100.01.
+        trading_cap = (Decimal("49.98") * Decimal("99.99") / Decimal("100.01")).quantize(
+            Decimal("1e-12"), rounding="ROUND_FLOOR"
+        )
+        self.assertEqual(trading_cap.normalize(), Decimal("49.9700049995"))
+        self.reset()
+        self.okx(rows(aggregate("300.00")), trading=TRADING_100)
+        both = self.prepared()
+        self.assertEqual(both.get("status"), "ready", both)
+        self.assertIn("49.9700049995 USDT", both["plan"]["withdrawQuota"], both["plan"])
+        self.assertIn("eqUsd 100.00", both["plan"]["withdrawQuota"], both["plan"])
+        self.assert_nothing_sent()
+
+    def test_a_valid_singleton_sends_once(self):
+        self.okx(rows(aggregate("100.00")))
+        self.fresh_host()
+        sent = self.sends("okx", "binance", "25", network="BEP20")
+        self.assertEqual(sent["result"]["status"], "sent")
+        self.assertEqual(len(self.dispatches()), 1)

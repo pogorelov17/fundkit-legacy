@@ -1546,6 +1546,117 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 3)
         self.assertEqual(self.posts(), [])
 
+    # Round 20: asset-valuation?ccy=USD must answer exactly one usable aggregate.
+    OKX_VALUATION = "/api/v5/asset/asset-valuation"
+
+    @staticmethod
+    def okx_aggregate(funding: str) -> dict:
+        return {
+            "details": {"classic": "0", "earn": "0", "funding": funding, "trading": "0"},
+            "totalBal": funding,
+            "ts": "1764300000000",
+        }
+
+    def okx_arbiter(self, valuation, *, trading: dict | None = None) -> None:
+        """The arbiter's figures: 100 USDT in funding, 50.00 USD quota, 0.00 used; `valuation` is the
+        `data` list of a successful asset-valuation answer, or a whole answer (a dict)."""
+        self.set_answer(
+            "okx", "/api/v5/asset/currencies", self.okx_currencies(wdQuota="50.00", usedWdQuota="0.00")
+        )
+        self.set_answer("okx", self.OKX_BALANCES, self.okx_funding_row("100", "100", "arbiter"))
+        answer = valuation if isinstance(valuation, dict) else {"code": "0", "msg": "", "data": valuation}
+        self.set_answer("okx", self.OKX_VALUATION, answer)
+        if trading is not None:
+            self.set_answer("okx", "/api/v5/account/balance", trading)
+
+    def okx_withdrawal_posts(self) -> list[dict]:
+        return [line for line in self.posts() if line["path"] == "/api/v5/asset/withdrawal"]
+
+    def test_real_okx_valuation_aggregates_and_controls_at_prepare(self):
+        hundred, three = self.okx_aggregate("100.00"), self.okx_aggregate("300.00")
+        trading = {
+            "code": "0",
+            "msg": "",
+            "data": [{"details": [{"ccy": "USDT", "eq": "100.00", "eqUsd": "100.00"}], "totalEq": "100.00"}],
+        }
+        cases = {
+            "conflict 100 then 300": ([hundred, three], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "conflict 300 then 100": ([three, hundred], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "conflict 300 then 100 with trading": ([three, hundred], trading, "WITHDRAW_QUOTA_UNREADABLE"),
+            "identical pair": ([hundred, hundred], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "null companion before": ([None, hundred], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "malformed companion after": ([hundred, {"details": {}}], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "empty": ([], None, "WITHDRAW_QUOTA_UNREADABLE"),
+            "failed read": (
+                {"__throw": "ExchangeError", "message": "okx 50000 valuation"},
+                trading,
+                "WITHDRAW_QUOTA_UNREADABLE",
+            ),
+            "valid 100 (control)": ([hundred], None, ("ready", "49.475252474752 USDT")),
+            "valid 300 (control)": ([three], None, "WITHDRAW_QUOTA_UNPROVEN"),
+            "valid 300 with trading 100.00 (control)": ([three], trading, ("ready", "49.9700049995 USDT")),
+        }
+        host = self.host()
+        try:
+            for name, (valuation, extra, expected) in cases.items():
+                with self.subTest(case=name):
+                    self.restore_answers()
+                    self.okx_arbiter(valuation, trading=extra)
+                    body = self.okx_prepare_25(host)
+                    if isinstance(expected, tuple):
+                        self.assertEqual(body["status"], "ready", body)
+                        self.assertIn(expected[1], body["plan"]["withdrawQuota"], body["plan"])
+                    else:
+                        self.assertEqual(body["status"], "hold", body)
+                        self.assertEqual([r["code"] for r in body["reasons"]], [expected], body)
+        finally:
+            host.close()
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_conflicting_aggregates_around_the_card_send_nothing(self):
+        """The arbiter's two same-timestamp aggregates (100.00, 300.00), in either order, after a plan made
+        on the valid 100.00 aggregate alone: before the card (no card) and after the approval (one card),
+        not-sent with the inner WITHDRAW_QUOTA_UNREADABLE and no withdrawal POST."""
+        hundred, three = self.okx_aggregate("100.00"), self.okx_aggregate("300.00")
+        route = {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"}
+        for order in ([hundred, three], [three, hundred]):
+            label = "100 then 300" if order[0] is hundred else "300 then 100"
+
+            def while_open(_params, order=order):
+                self.okx_arbiter(order)
+                return "approve"
+
+            host = self.host(decisions=[while_open])
+            try:
+                for when in ("before the card", "after the approval"):
+                    with self.subTest(order=label, when=when):
+                        self.restore_answers()
+                        self.okx_arbiter([hundred])
+                        cards = len(host.cards)
+                        posts = len(self.okx_withdrawal_posts())
+                        body = self.okx_prepare_25(host)
+                        self.assertEqual(body["status"], "ready", body)
+                        self.assertIn("49.475252474752 USDT", body["plan"]["withdrawQuota"], body["plan"])
+                        if when == "before the card":
+                            self.okx_arbiter(order)
+                        result, is_error, _ = host.tool_full(
+                            "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                        )
+                        self.assertFalse(is_error, result)
+                        outcome = (result["status"], result.get("reason"))
+                        self.assertEqual(outcome, ("not-sent", "SOURCE_RECHECK_FAILED"), result)
+                        self.assertEqual(result["when"], when, result)
+                        self.assertTrue(result["detail"].startswith("WITHDRAW_QUOTA_UNREADABLE"), result)
+                        self.assertIn("asset-valuation", result["detail"], result)
+                        self.assertEqual(len(host.cards) - cards, 0 if when == "before the card" else 1)
+                        self.assertEqual(len(self.okx_withdrawal_posts()), posts)
+            finally:
+                host.close()
+        self.restore_answers()
+        self.assertEqual(self.okx_withdrawal_posts(), [])
+        self.assertEqual(self.posts(), [])
+
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()
         body, _, _ = host.tool_full(
