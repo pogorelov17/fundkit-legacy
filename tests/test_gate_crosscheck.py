@@ -17,13 +17,16 @@ Everything here is synthetic; nothing reaches a venue.
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 
+from tests.chain_addresses import evm_address
 from tests.native_support import params_key
 from tests.support import NODE, ROOT
+from tests.test_contract_repair import RepairCase
 from tests.test_venues import VenueTestCase
-from tests.venue_fixtures import CODES, address, gate_address_row, gate_set_addresses
+from tests.venue_fixtures import CODES, address, gate_address_row, gate_set_addresses, memo
 
 
 def pinned(address_text: str | None) -> dict:
@@ -198,3 +201,112 @@ class GateRejectionRecognizerTests(VenueTestCase):
         message = 'gate address is invalid or has less than 1 characters: "x y"'
         visible = {"code": "EXCHANGE_ERROR", "type": "InvalidAddress", "venueMessage": message}
         self.assertTrue(self.recognized(visible, spaced, 1))
+
+
+GATED_BEP20 = params_key("call_read_method", "fetchDepositAddress", {"network": "BEP20"})
+
+
+class GateGatedSuccessTests(RepairCase):
+    """Round 16, item 4: a gated read that succeeds is evidence only when it names a nonempty, valid
+    recipient that agrees with the raw row, and its own row (ccxt's `info`, the latest raw data) is the
+    chosen chain's row, obtained (`obtain_failed` 0), with the same address and memo. A success with no
+    address object, an empty address, or a row Gate marks as not obtained holds; it never lets the raw
+    row stand alone. The pinned parser's rejection of another failed row (above) stays the only exception.
+    """
+
+    def gated(self, change) -> None:
+        def apply(f):
+            answer = copy.deepcopy(f[GATED_BEP20])
+            f[GATED_BEP20] = change(answer)
+
+        self.set_venue("gate", apply)
+
+    def cases(self) -> dict:
+        def info(**fields):
+            def change(answer):
+                answer["info"].update(fields)
+                return answer
+
+            return change
+
+        def drop_info(field):
+            def change(answer):
+                answer["info"].pop(field)
+                return answer
+
+            return change
+
+        other = evm_address("round16-gate-other")
+        return {
+            "null data": lambda answer: None,
+            "false data": lambda answer: False,
+            "an empty object": lambda answer: {},
+            "a list": lambda answer: [answer],
+            "an empty address": lambda answer: {
+                **answer,
+                "address": "",
+                "info": {**answer["info"], "address": ""},
+            },
+            "no address": lambda answer: {k: v for k, v in answer.items() if k != "address"},
+            "another address on both": lambda answer: {
+                **answer,
+                "address": "0x" + "1" * 40,
+                "info": {**answer["info"], "address": "0x" + "1" * 40},
+            },
+            "its row not obtained (1)": info(obtain_failed=1),
+            "its row not obtained ('1')": info(obtain_failed="1"),
+            "its row's marker missing": drop_info("obtain_failed"),
+            "its row's marker null": info(obtain_failed=None),
+            "its row's marker true": info(obtain_failed=True),
+            "its row names another address": info(address=other),
+            "its row names a memo": info(payment_id="12345"),
+            "its row's memo missing": drop_info("payment_id"),
+            "its row for another chain": info(chain="ETH"),
+            "no row": lambda answer: {k: v for k, v in answer.items() if k != "info"},
+            "another network": lambda answer: {**answer, "network": "ERC20"},
+            "a memo the raw row lacks": lambda answer: {**answer, "tag": "12345"},
+        }
+
+    def test_a_success_without_an_agreeing_obtained_recipient_holds(self):
+        for name, change in self.cases().items():
+            with self.subTest(case=name):
+                self.reset()
+                self.gated(change)
+                self.fresh_host()
+                body, is_error = self.address("gate", "BEP20")
+                self.assertTrue(is_error, body)
+                self.assertIn(body["error"], ("READS_DISAGREE", "BAD_RESPONSE"), body)
+                self.assertIsNone(body["address"])
+                prepared = self.prepare("okx", "gate", network="BEP20")
+                self.assertEqual(prepared.get("status"), "hold", prepared)
+                self.assertEqual(self.hold_codes(prepared), [body["error"]], prepared)
+        self.assert_nothing_sent()
+
+    def test_a_row_marked_not_obtained_around_the_card_sends_nothing(self):
+        self.boundary(
+            "okx",
+            "gate",
+            lambda: self.gated(lambda answer: {**answer, "info": {**answer["info"], "obtain_failed": 1}}),
+            inner="obtain_failed",
+            reason="DESTINATION_RECHECK_FAILED",
+            network="BEP20",
+        )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_an_agreeing_obtained_recipient_verifies_and_sends(self):
+        for code in ("BEP20", "TON"):
+            with self.subTest(network=code):
+                self.reset()
+                self.fresh_host()
+                body, is_error = self.address("gate", code)
+                self.assertFalse(is_error, body)
+                self.assertIn("fetchDepositAddress", body["source"]["reads"])
+                self.assertEqual(body["address"], address("gate", code))
+                self.assertEqual(body["memo"]["value"], memo("gate", code))
+        # The documented string marker "0" is obtained too.
+        self.reset()
+        self.gated(lambda answer: {**answer, "info": {**answer["info"], "obtain_failed": "0"}})
+        self.fresh_host()
+        sent = self.sends("okx", "gate", network="BEP20")
+        self.assertEqual(sent["result"]["status"], "sent")
+        self.assertEqual(len(self.dispatches()), 1)
