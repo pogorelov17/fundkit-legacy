@@ -1339,46 +1339,59 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
     def okx_third_around_the_card(self, bal: str, avail: str, *, inner: str, detail: str | None = None):
         """The third snapshot turns to (bal, avail) before the card (no card), then, on a fresh plan,
         while the card is open (one card): never sent, every read scoped, nothing past the third."""
+
+        def change(tag):
+            self.okx_third(self.okx_funding_row(bal, avail, tag), evaluations=1, tag=tag)
+
+        self.okx_change_around_the_card(change, inner=inner, detail=detail, reads=3)
+
+    def okx_change_around_the_card(self, change, *, inner: str, detail: str | None, reads: int):
+        """`change(tag)` applied before the card (no card), then, on a fresh plan, while the card is open
+        (one card): never sent; the failing evaluation makes `reads` scoped asset/balances reads."""
         route = {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"}
 
         def while_open(_params):
-            self.okx_third(self.okx_funding_row(bal, avail, "after"), evaluations=1, tag="after")
+            change("after")
             return "approve"
 
         # One host for both cases: only the case after the approval reaches a card.
         host = self.host(decisions=[while_open])
-        for when in ("before the card", "after the approval"):
-            with self.subTest(when=when):
-                self.restore_answers()
-                cards = len(host.cards)
-                body, is_error, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
-                self.assertFalse(is_error, body)
-                self.assertEqual(body["status"], "ready", body)
-                self.assertEqual(
-                    body["plan"]["available"], f"{real_venue_answers.FREE} USDT in funding", body["plan"]
-                )
-                if when == "before the card":
-                    self.okx_third(self.okx_funding_row(bal, avail, "before"), evaluations=1, tag="before")
-                start = len(self.requests_of("okx", self.OKX_BALANCES))
-                result, is_error, _ = host.tool_full(
-                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
-                )
-                self.assertFalse(is_error, result)
-                self.assertEqual(
-                    (result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result
-                )
-                self.assertEqual(result["when"], when, result)
-                self.assertTrue(result["detail"].startswith(inner), result)
-                if detail:
-                    self.assertIn(detail, result["detail"], result)
-                self.assertEqual(len(host.cards) - cards, 0 if when == "before the card" else 1)
-                # Before the card: one evaluation; after the approval: the healthy recheck before the
-                # card, then the failing one. Every read scoped, no fourth read after the third.
-                self.assertEqual(
-                    self.okx_balance_queries(start),
-                    [{"ccy": "USDT"}] * (3 if when == "before the card" else 6),
-                )
-        self.assertEqual(self.posts(), [])
+        try:
+            for when in ("before the card", "after the approval"):
+                with self.subTest(when=when):
+                    self.restore_answers()
+                    cards = len(host.cards)
+                    body, is_error, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+                    self.assertFalse(is_error, body)
+                    self.assertEqual(body["status"], "ready", body)
+                    self.assertEqual(
+                        body["plan"]["available"], f"{real_venue_answers.FREE} USDT in funding", body["plan"]
+                    )
+                    if when == "before the card":
+                        change("before")
+                    start = len(self.requests_of("okx", self.OKX_BALANCES))
+                    result, is_error, _ = host.tool_full(
+                        "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                    )
+                    self.assertFalse(is_error, result)
+                    self.assertEqual(
+                        (result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result
+                    )
+                    self.assertEqual(result["when"], when, result)
+                    self.assertTrue(result["detail"].startswith(inner), result)
+                    if detail:
+                        self.assertIn(detail, result["detail"], result)
+                    self.assertEqual(len(host.cards) - cards, 0 if when == "before the card" else 1)
+                    # Before the card: one evaluation; after the approval: the healthy recheck before the
+                    # card, then the failing one. Every read scoped, none after the failing one.
+                    self.assertEqual(
+                        self.okx_balance_queries(start),
+                        [{"ccy": "USDT"}] * (reads if when == "before the card" else 3 + reads),
+                    )
+            self.assertEqual(self.posts(), [])
+        finally:
+            # Closed even when a case fails, so a later call (another observation) can connect.
+            host.close()
 
     def test_real_okx_contradictory_third_snapshot_around_the_card_sends_nothing(self):
         self.okx_third_around_the_card(
@@ -1445,6 +1458,91 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 )
                 self.assertEqual(body["status"], "hold", body)
                 self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
+                self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 3)
+        self.assertEqual(self.posts(), [])
+
+    # Round 19: every asset/balances snapshot is validated whole; no row is filtered away.
+    def okx_with_companion(self, observation: int, tag: str, *, first: bool = False) -> None:
+        """Valid 812.44 brackets and a valid fresh 50/50 third, with the unlabeled companion row beside
+        the USDT row of `observation` (1 and 2 bracket the valuation, 3 is the wallet)."""
+        free = real_venue_answers.FREE
+        companion = {"bal": "1", "availBal": "1"}  # no ccy
+        evaluation = [
+            self.okx_funding_row(free, free, tag),
+            self.okx_funding_row(free, free, tag),
+            self.okx_funding_row("50", "50", tag),
+        ]
+        answer = evaluation[observation - 1]
+        answer["data"] = [companion, *answer["data"]] if first else [*answer["data"], companion]
+        self.set_answer("okx", self.OKX_BALANCES, {"__sequence": evaluation})
+
+    def okx_prepare_25(self, host) -> dict:
+        body, is_error, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertFalse(is_error, body)
+        return body
+
+    def test_real_okx_unlabeled_companion_row_holds_in_every_observation(self):
+        host = self.host()
+        for observation, first in ((1, False), (2, False), (3, False), (3, True)):
+            with self.subTest(observation=observation, companion_first=first):
+                start = len(self.requests_of("okx", self.OKX_BALANCES))
+                self.okx_with_companion(observation, f"obs {observation}", first=first)
+                body = self.okx_prepare_25(host)
+                self.assertEqual(body["status"], "hold", body)
+                self.assertEqual([r["code"] for r in body["reasons"]], ["WITHDRAW_QUOTA_UNREADABLE"], body)
+                self.assertIn("2 rows", body["reasons"][0]["detail"], body)
+                # The evaluation stops at the snapshot that holds; every read scoped.
+                self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * observation)
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_unlabeled_companion_row_around_the_card_sends_nothing(self):
+        for observation in (1, 2, 3):
+            with self.subTest(observation=observation):
+                self.okx_change_around_the_card(
+                    lambda tag, observation=observation: self.okx_with_companion(observation, tag),
+                    inner="WITHDRAW_QUOTA_UNREADABLE",
+                    detail="2 rows",
+                    reads=observation,
+                )
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_third_snapshot_shapes(self):
+        usdt = self.okx_funding_row("50", "50", "")["data"][0]
+        btc = {"ccy": "BTC", "bal": "1", "availBal": "1"}
+        cases = {
+            "BTC row after": ([usdt, btc], "WITHDRAW_QUOTA_UNREADABLE"),
+            "null row before": ([None, usdt], "WITHDRAW_QUOTA_UNREADABLE"),
+            "BTC alone": ([{**btc, "bal": "50", "availBal": "50"}], "WITHDRAW_QUOTA_UNREADABLE"),
+            "ccy absent": ([{"bal": "50", "availBal": "50"}], "WITHDRAW_QUOTA_UNREADABLE"),
+            "ccy padded": ([{**usdt, "ccy": " USDT"}], "WITHDRAW_QUOTA_UNREADABLE"),
+            "ccy lower case": ([{**usdt, "ccy": "usdt"}], "WITHDRAW_QUOTA_UNREADABLE"),
+            "ccy a number": ([{**usdt, "ccy": 1}], "WITHDRAW_QUOTA_UNREADABLE"),
+            "row not an object": (["USDT"], "WITHDRAW_QUOTA_UNREADABLE"),
+            "contradictory": (
+                [{**usdt, "bal": "1", "availBal": real_venue_answers.FREE}],
+                "WITHDRAW_QUOTA_UNREADABLE",
+            ),
+            "short 1/1": ([{**usdt, "bal": "1", "availBal": "1"}], "INSUFFICIENT_BALANCE"),
+            # A valid row with unused fields is its figure, shown against the 812.44 brackets.
+            "fresh, unused fields": ([{**usdt, "uTime": "1764300000000", "note": None}], "ready"),
+        }
+        host = self.host()
+        for name, (data, expected) in cases.items():
+            with self.subTest(case=name):
+                start = len(self.requests_of("okx", self.OKX_BALANCES))
+                self.okx_third({"code": "0", "msg": name, "data": data}, evaluations=1, tag=name)
+                body = self.okx_prepare_25(host)
+                if expected == "ready":
+                    self.assertEqual(body["status"], "ready", body)
+                    self.assertEqual(body["plan"]["available"], "50 USDT in funding", body["plan"])
+                    self.assertIn(f"availBal {real_venue_answers.FREE}", body["plan"]["withdrawQuota"])
+                else:
+                    self.assertEqual(body["status"], "hold", body)
+                    self.assertEqual([r["code"] for r in body["reasons"]], [expected], body)
                 self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 3)
         self.assertEqual(self.posts(), [])
 

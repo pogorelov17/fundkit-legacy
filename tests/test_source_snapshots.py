@@ -393,3 +393,165 @@ class OkxWalletObservationTests(RepairCase):
                 else:
                     self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
         self.assert_nothing_sent()
+
+
+# --------------------------------------------------------------------------------------- round 19
+COMPANION = {"bal": "1", "availBal": "1"}  # an unlabeled row beside the USDT one
+FRESH = funding_answer("50", "50")  # a valid third snapshot that covers the 25-USDT debit
+
+
+def rows(*items) -> dict:
+    return {"code": "0", "data": list(items)}
+
+
+def usdt_row(bal: str = "50", avail: str = "50") -> dict:
+    return funding_answer(bal, avail)["data"][0]
+
+
+# Third-snapshot shapes that are not an empty list and not exactly one exact-USDT object: each holds.
+UNREADABLE_SHAPES = {
+    "companion after": rows(usdt_row(), COMPANION),
+    "companion before": rows(COMPANION, usdt_row()),
+    "BTC row after": rows(usdt_row(), {"ccy": "BTC", "bal": "1", "availBal": "1"}),
+    "BTC row before": rows({"ccy": "BTC", "bal": "1", "availBal": "1"}, usdt_row()),
+    "null row after": rows(usdt_row(), None),
+    "null row before": rows(None, usdt_row()),
+    "unknown ccy row": rows(usdt_row(), {"ccy": "XYZ", "bal": "0", "availBal": "0"}),
+    "null ccy row": rows({"ccy": None, "bal": "1", "availBal": "1"}, usdt_row()),
+    "duplicate": rows(usdt_row(), usdt_row()),
+    "BTC alone": rows({"ccy": "BTC", "bal": "50", "availBal": "50"}),
+    "ccy absent": rows({"bal": "50", "availBal": "50"}),
+    "ccy padded": rows({**usdt_row(), "ccy": " USDT"}),
+    "ccy padded after": rows({**usdt_row(), "ccy": "USDT\n"}),
+    "ccy lower case": rows({**usdt_row(), "ccy": "usdt"}),
+    "ccy null": rows({**usdt_row(), "ccy": None}),
+    "ccy a list": rows({**usdt_row(), "ccy": ["USDT"]}),
+    "ccy a number": rows({**usdt_row(), "ccy": 1}),
+    "row null": rows(None),
+    "row a string": rows("USDT"),
+    "row a list": rows([usdt_row()]),
+    "row a number": rows(50),
+    "contradictory": rows(usdt_row("1", "812.44")),
+}
+
+
+class OkxFundingShapeTests(RepairCase):
+    """Round 19: every `asset/balances?ccy=USDT` snapshot (the two around the valuation and the third, the
+    wallet) is validated whole before any figure is used. A successful `code` "0" with `data` [] is 0;
+    exactly one object whose `ccy` is exactly "USDT", with decimal-string `bal` and `availBal` and
+    availBal within bal, is the balance (other fields are ignored). Any other list holds
+    WITHDRAW_QUOTA_UNREADABLE: unrelated or unlabeled rows are never filtered away. The unified funding
+    fetchBalance fixture is poisoned (1e9 free), as in round 18."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fresh_host()
+
+    def snapshots(self, evaluation: list[dict], *, evaluations: int = 1) -> None:
+        def change(f):
+            for row in f[OKX_CURRENCIES]["data"]:
+                row.update(wdQuota="50.00", usedWdQuota="0.00")
+            f[OKX_FUNDING] = {"__sequence": evaluation * evaluations}
+            f[OKX_FETCH_BALANCE] = {"USDT": {"free": 1_000_000_000, "used": 0, "total": 1_000_000_000}}
+            f[OKX_VALUATION] = {
+                "code": "0",
+                "data": [{"details": {"funding": "1000.00"}, "totalBal": "1000.00", "ts": "1764300000000"}],
+            }
+
+        self.set_venue("okx", change)
+
+    @staticmethod
+    def with_companion(observation: int, *, first: bool = False) -> list[dict]:
+        """Valid brackets 812.44/812.44 and a valid fresh 50/50 third, with the unlabeled companion row
+        beside the USDT row of `observation` (1 and 2 bracket the valuation, 3 is the wallet)."""
+        evaluation = [funding_answer(*HEALTHY), funding_answer(*HEALTHY), FRESH]
+        row = evaluation[observation - 1]["data"][0]
+        evaluation[observation - 1] = rows(COMPANION, row) if first else rows(row, COMPANION)
+        return evaluation
+
+    def prepared(self) -> tuple[dict, list]:
+        self.fresh_host()
+        start = len(okx_balance_reads(self.calls()))
+        body = self.prepare("okx", "binance", network="BEP20", amount="25")
+        return body, okx_balance_reads(self.calls())[start:]
+
+    def assert_scoped(self, reads: list, count: int) -> None:
+        self.assertEqual(
+            [(c["args"]["method"], c["args"].get("params")) for c in reads],
+            [("privateGetAssetBalances", {"ccy": "USDT"})] * count,
+            reads,
+        )
+
+    def test_an_unlabeled_companion_in_any_observation_holds_at_prepare(self):
+        for observation in (1, 2, 3):
+            for first in (False, True):
+                with self.subTest(observation=observation, companion_first=first):
+                    self.reset()
+                    self.snapshots(self.with_companion(observation, first=first))
+                    body, reads = self.prepared()
+                    self.assertEqual(body.get("status"), "hold", body)
+                    self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+                    self.assertIn("asset/balances", body["reasons"][0]["detail"], body)
+                    # The evaluation stops at the snapshot that holds.
+                    self.assert_scoped(reads, observation)
+        self.assert_nothing_sent()
+
+    def test_an_unlabeled_companion_around_the_card_sends_nothing(self):
+        for observation in (1, 2, 3):
+            with self.subTest(observation=observation):
+                self.boundary(
+                    "okx",
+                    "binance",
+                    lambda observation=observation: self.snapshots(self.with_companion(observation)),
+                    inner="WITHDRAW_QUOTA_UNREADABLE",
+                    reason="SOURCE_RECHECK_FAILED",
+                    setup=lambda: self.snapshots([funding_answer(*HEALTHY)] * 2 + [FRESH]),
+                    network="BEP20",
+                    amount="25",
+                )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_every_other_third_snapshot_shape_holds(self):
+        for name, third in UNREADABLE_SHAPES.items():
+            with self.subTest(shape=name):
+                self.reset()
+                self.snapshots([funding_answer(*HEALTHY), funding_answer(*HEALTHY), third])
+                body, reads = self.prepared()
+                self.assertEqual(body.get("status"), "hold", body)
+                self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+                self.assert_scoped(reads, 3)
+        self.assert_nothing_sent()
+
+    def test_controls(self):
+        # [] is zero; one valid USDT row is its figure (unused fields allowed), shown against the
+        # 812.44 brackets; a valid short row is insufficient.
+        extra = rows({**usdt_row(), "frozenBal": "0", "uTime": "1764300000000", "note": None})
+        for name, third, expected in (
+            ("empty", rows(), ("hold", "INSUFFICIENT_BALANCE", "funding 0")),
+            ("short 1/1", rows(usdt_row("1", "1")), ("hold", "INSUFFICIENT_BALANCE", "funding 1")),
+            ("fresh 50/50", FRESH, ("ready", None, "50 USDT in funding")),
+            ("fresh with unused fields", extra, ("ready", None, "50 USDT in funding")),
+        ):
+            with self.subTest(control=name):
+                self.reset()
+                self.snapshots([funding_answer(*HEALTHY), funding_answer(*HEALTHY), third])
+                body, reads = self.prepared()
+                status, code, shown = expected
+                self.assertEqual(body.get("status"), status, body)
+                if code:
+                    self.assertEqual(self.hold_codes(body), [code], body)
+                    self.assertIn(shown, body["reasons"][0]["detail"], body)
+                else:
+                    self.assertEqual(body["plan"]["available"], shown, body["plan"])
+                    self.assertIn("availBal 812.44", body["plan"]["withdrawQuota"], body["plan"])
+                self.assert_scoped(reads, 3)
+        self.assert_nothing_sent()
+
+    def test_a_valid_fresh_snapshot_sends_once(self):
+        self.snapshots([funding_answer(*HEALTHY), funding_answer(*HEALTHY), FRESH], evaluations=3)
+        self.fresh_host()
+        start = len(okx_balance_reads(self.calls()))
+        sent = self.sends("okx", "binance", "25", network="BEP20")
+        self.assertEqual(sent["body"]["plan"]["available"], "50 USDT in funding", sent["body"]["plan"])
+        self.assertEqual(len(self.dispatches()), 1)
+        self.assert_scoped(okx_balance_reads(self.calls())[start:], 9)
