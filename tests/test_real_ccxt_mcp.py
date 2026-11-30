@@ -2548,3 +2548,145 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertFalse(is_error, body)
                 self.assertEqual(body["address"], venue_address("okx", "BEP20"))
         self.assertEqual(self.posts(), [])
+
+    # ----------------------------------------------------------------- round 22 (operator text)
+
+    OKX_MARKER = "FUNDKIT-SYNTHETIC-MARKER-22"
+
+    def okx_planted(self) -> str:
+        """Untrusted text naming the marker and the fixture recipient."""
+        return f'{self.OKX_MARKER} "{venue_address("okx", "BEP20")}"'
+
+    def assert_untainted(self, result: dict) -> None:
+        """The whole serialized public result names neither the marker, the recipient nor ccxt's text."""
+        text = json.dumps(result)
+        for planted in (self.OKX_MARKER, venue_address("okx", "BEP20"), "Cannot use", "operator to search"):
+            self.assertNotIn(planted, text, result)
+
+    def okx_text_only_lookup(self, host, error: str) -> dict:
+        body, is_error, result = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "okx", "network": "BEP20"}, timeout=180
+        )
+        self.assertTrue(is_error, body)
+        self.assertEqual(body["error"], error, body)
+        self.assertIsNone(body.get("address"), body)
+        self.assertIsNone(body.get("qr"), body)
+        self.assertEqual([item["type"] for item in result["content"]], ["text"], result)
+        self.assert_untainted(result)
+        return body
+
+    def okx_held_prepare(self, host) -> dict:
+        body, _, result = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "mexc", "to": "okx", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertEqual((body.get("status"), body.get("dispatch")), ("hold", "none"), body)
+        self.assertNotIn("planId", body, body)
+        self.assert_untainted(result)
+        return body
+
+    def okx_valid_lookup(self, host) -> None:
+        body, is_error, result = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "okx", "network": "BEP20"}, timeout=180
+        )
+        self.assertFalse(is_error, body)
+        self.assertEqual(body["address"], venue_address("okx", "BEP20"))
+        self.assertTrue(body["qr"]["verified"], body)
+        self.assertEqual([item["type"] for item in result["content"]], ["text", "image"], result)
+
+    def test_real_okx_list_member_text_is_never_reflected(self):
+        """Round 22, warm profile: a member whose ccy carries untrusted text holds with its code, the list,
+        the member's place and the field's kind, never the text."""
+        currencies, addresses = "/api/v5/asset/currencies", "/api/v5/asset/deposit-address"
+        answers = real_venue_answers.okx()
+        bsc = next(row for row in answers[currencies]["data"] if row["chain"] == "USDT-BSC")
+        raw_bsc = next(row for row in answers[addresses]["data"] if row["chain"] == "USDT-BSC")
+        host = self.host()
+        body, is_error = self.real_lookup(host, "okx", "BEP20")
+        self.assertFalse(is_error, body)
+        for where in ("first", "last"):
+            with self.subTest(list="currencies", where=where):
+                self.restore_answers()
+                member = {**bsc, "ccy": self.okx_planted()}
+                self.set_answer(
+                    "okx", currencies, self.okx_list_with(currencies, member, where, f"r22 {where}")
+                )
+                body = self.okx_text_only_lookup(host, "BAD_RESPONSE")
+                self.assertIn("OKX currency list", body["message"], body)
+                self.assertIn("ccy string", body["message"], body)
+                held = self.okx_held_prepare(host)
+                self.assertEqual([r["code"] for r in held["reasons"]], ["BAD_RESPONSE"], held)
+            for step in ("lookup", "prepare"):
+                with self.subTest(list="raw addresses", where=where, step=step):
+                    self.restore_answers()
+                    member = {**raw_bsc, "ccy": self.okx_planted()}
+                    tag = f"r22 raw {where} {step}"
+                    valid = {**answers[addresses], "msg": f"gated {tag}"}
+                    bad = self.okx_list_with(addresses, member, where, tag)
+                    self.set_answer("okx", addresses, {"__sequence": [valid, bad]})
+                    if step == "lookup":
+                        body = self.okx_text_only_lookup(host, "WRONG_COIN")
+                        self.assertIn("OKX address row", body["message"], body)
+                        self.assertIn("ccy string", body["message"], body)
+                    else:
+                        held = self.okx_held_prepare(host)
+                        self.assertEqual([r["code"] for r in held["reasons"]], ["WRONG_COIN"], held)
+        self.restore_answers()
+        self.okx_valid_lookup(host)
+        self.assertEqual(self.real_prepare(host, "mexc", "okx")["status"], "ready")
+        self.assertEqual(self.posts(), [])
+
+    def okx_cold_case(self, step: str, where: str) -> None:
+        """Round 22, cold profile, in this test's own fresh fixture home (ccxt-mcp keeps a markets and
+        currencies cache on disk there, so a profile is cold only until one load succeeds in that home):
+        ccxt's market load inside the key check (privateGetAccountConfig) fails on a member that carries
+        untrusted text, which ccxt-mcp answers as INTERNAL_ERROR with ccxt's own exception text. The lookup
+        or prepare keeps that code with fundkit's own text on the first call, on the same host again (the
+        failed load stays with the profile), and on the same host after valid data is restored; a fresh
+        host then verifies with its QR and prepares ready. Nothing is sent."""
+        path = "/api/v5/asset/currencies"
+        cached = sorted((self.home / ".cache" / "ccxt-mcp").glob("*/okx-*"))
+        self.assertEqual(cached, [], "the fixture home must hold no OKX markets or currencies yet")
+        self.set_answer("okx", path, self.okx_list_with(path, self.okx_planted(), where, f"r22 cold {where}"))
+
+        def safe(body: dict) -> dict:
+            self.assertEqual(body["error"], "INTERNAL_ERROR", body)
+            self.assertIn("OKX account config read (privateGetAccountConfig)", body["message"], body)
+            self.assertFalse(body["hold"], body)
+            return body
+
+        def held(host) -> dict:
+            return safe(
+                self.okx_text_only_lookup(host, "INTERNAL_ERROR")
+                if step == "lookup"
+                else self.okx_held_prepare(host)
+            )
+
+        host = self.host()
+        try:
+            first = held(host)
+            self.assertEqual(held(host)["message"], first["message"])
+            self.restore_answers()
+            self.assertEqual(held(host)["message"], first["message"])
+        finally:
+            self.restore_answers()
+            host.close()
+        wait_for(lambda: not recorder_pids(), what="the cold host's servers to stop")
+        host = self.host()
+        self.okx_valid_lookup(host)
+        self.assertEqual(self.real_prepare(host, "mexc", "okx")["status"], "ready")
+        host.close()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_cold_lookup_is_local_text_member_first(self):
+        self.okx_cold_case("lookup", "first")
+
+    def test_real_okx_cold_lookup_is_local_text_member_last(self):
+        self.okx_cold_case("lookup", "last")
+
+    def test_real_okx_cold_prepare_is_local_text_member_first(self):
+        self.okx_cold_case("prepare", "first")
+
+    def test_real_okx_cold_prepare_is_local_text_member_last(self):
+        self.okx_cold_case("prepare", "last")
