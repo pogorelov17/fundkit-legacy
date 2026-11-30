@@ -1297,6 +1297,157 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         self.assertEqual(len(host.cards), 1)
         self.assertEqual(self.posts(), [])
 
+    # Round 18: the funding wallet's free USDT comes from a third fresh, scoped asset/balances snapshot.
+    OKX_BALANCES = "/api/v5/asset/balances"
+
+    @staticmethod
+    def okx_funding_row(bal: str, avail: str, tag: str) -> dict:
+        return {
+            "code": "0",
+            "msg": tag,
+            "data": [{"ccy": "USDT", "bal": bal, "frozenBal": "0", "availBal": avail}],
+        }
+
+    def okx_third(self, third: dict, *, evaluations: int, tag: str) -> None:
+        """Each source evaluation answers two healthy 812.44/812.44 rows (the valuation bracket), then
+        `third`; the recorder keys by path, so a fourth or unscoped read would take the next item."""
+        healthy = self.okx_funding_row(real_venue_answers.FREE, real_venue_answers.FREE, tag)
+        self.set_answer("okx", self.OKX_BALANCES, {"__sequence": [healthy, healthy, third] * evaluations})
+
+    def okx_balance_queries(self, start: int) -> list[dict]:
+        return [line["query"] for line in self.requests_of("okx", self.OKX_BALANCES)[start:]]
+
+    def test_real_okx_contradictory_third_snapshot_holds_at_prepare(self):
+        host = self.host()
+        start = len(self.requests_of("okx", self.OKX_BALANCES))
+        self.okx_third(
+            self.okx_funding_row("1", real_venue_answers.FREE, "prepare"), evaluations=1, tag="prepare"
+        )
+        body, is_error, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertFalse(is_error, body)
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual([reason["code"] for reason in body["reasons"]], ["WITHDRAW_QUOTA_UNREADABLE"], body)
+        self.assertIn(f"availBal {real_venue_answers.FREE} above bal 1", body["reasons"][0]["detail"], body)
+        # Exactly three reads, each fundkit's own scoped one: no unified (unscoped) fetchBalance.
+        self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 3)
+        self.assertEqual(self.posts(), [])
+
+    def okx_third_around_the_card(self, bal: str, avail: str, *, inner: str, detail: str | None = None):
+        """The third snapshot turns to (bal, avail) before the card (no card), then, on a fresh plan,
+        while the card is open (one card): never sent, every read scoped, nothing past the third."""
+        route = {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"}
+
+        def while_open(_params):
+            self.okx_third(self.okx_funding_row(bal, avail, "after"), evaluations=1, tag="after")
+            return "approve"
+
+        # One host for both cases: only the case after the approval reaches a card.
+        host = self.host(decisions=[while_open])
+        for when in ("before the card", "after the approval"):
+            with self.subTest(when=when):
+                self.restore_answers()
+                cards = len(host.cards)
+                body, is_error, _ = host.tool_full("fundkit_transfer_prepare", route, timeout=240)
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["status"], "ready", body)
+                self.assertEqual(
+                    body["plan"]["available"], f"{real_venue_answers.FREE} USDT in funding", body["plan"]
+                )
+                if when == "before the card":
+                    self.okx_third(self.okx_funding_row(bal, avail, "before"), evaluations=1, tag="before")
+                start = len(self.requests_of("okx", self.OKX_BALANCES))
+                result, is_error, _ = host.tool_full(
+                    "fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240
+                )
+                self.assertFalse(is_error, result)
+                self.assertEqual(
+                    (result["status"], result["reason"]), ("not-sent", "SOURCE_RECHECK_FAILED"), result
+                )
+                self.assertEqual(result["when"], when, result)
+                self.assertTrue(result["detail"].startswith(inner), result)
+                if detail:
+                    self.assertIn(detail, result["detail"], result)
+                self.assertEqual(len(host.cards) - cards, 0 if when == "before the card" else 1)
+                # Before the card: one evaluation; after the approval: the healthy recheck before the
+                # card, then the failing one. Every read scoped, no fourth read after the third.
+                self.assertEqual(
+                    self.okx_balance_queries(start),
+                    [{"ccy": "USDT"}] * (3 if when == "before the card" else 6),
+                )
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_contradictory_third_snapshot_around_the_card_sends_nothing(self):
+        self.okx_third_around_the_card(
+            "1",
+            real_venue_answers.FREE,
+            inner="WITHDRAW_QUOTA_UNREADABLE",
+            detail=f"availBal {real_venue_answers.FREE} above bal 1",
+        )
+
+    def test_real_okx_valid_third_snapshot_is_shown_and_covers_the_debit(self):
+        self.okx_third(self.okx_funding_row("50", "50", "50/50"), evaluations=3, tag="50/50")
+        start = len(self.requests_of("okx", self.OKX_BALANCES))
+        host, body = self.okx_plan(["approve"])
+        self.assertEqual(body["plan"]["available"], "50 USDT in funding", body["plan"])
+        # OKX's fee model is unconfirmed: the debit is 25 or 25 + 0.02.
+        self.assertEqual(body["plan"]["debit"], "25\u201325.02", body["plan"])
+        result, _, _ = host.tool_full("fundkit_transfer_confirm", {"planId": body["planId"]}, timeout=240)
+        # Both rechecks passed: the recorder refused the one withdrawal ccxt built (nothing is sent).
+        self.assertEqual((result["status"], result["reason"]), ("unknown", "UNKNOWN_OUTCOME"), result)
+        self.assertEqual(len(host.cards), 1)
+        self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 9)
+        withdrawals = [line for line in self.posts() if line["path"] == "/api/v5/asset/withdrawal"]
+        self.assertEqual(len(withdrawals), 1, self.posts())
+
+    def test_real_okx_short_third_snapshot_is_insufficient_at_every_boundary(self):
+        host = self.host()
+        self.okx_third(self.okx_funding_row("1", "1", "1/1 prepare"), evaluations=1, tag="1/1 prepare")
+        body, _, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"},
+            timeout=240,
+        )
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual([reason["code"] for reason in body["reasons"]], ["INSUFFICIENT_BALANCE"], body)
+        self.assertIn("funding 1", body["reasons"][0]["detail"], body)
+        self.assertEqual(self.posts(), [])
+        host.close()
+        self.okx_third_around_the_card("1", "1", inner="INSUFFICIENT_BALANCE", detail="funding 1")
+
+    def test_real_okx_malformed_and_empty_third_snapshots(self):
+        row = self.okx_funding_row(real_venue_answers.FREE, real_venue_answers.FREE, "")["data"][0]
+        cases = {
+            "availBal not a decimal": (
+                {"code": "0", "data": [{**row, "availBal": "812.44x"}]},
+                "WITHDRAW_QUOTA_UNREADABLE",
+            ),
+            "error code": (
+                {"code": "50011", "msg": "Too Many Requests", "data": []},
+                "WITHDRAW_QUOTA_UNREADABLE",
+            ),
+            "two USDT rows": ({"code": "0", "data": [row, row]}, "WITHDRAW_QUOTA_UNREADABLE"),
+            # The documented empty answer: no USDT row is no USDT.
+            "empty": ({"code": "0", "msg": "", "data": []}, "INSUFFICIENT_BALANCE"),
+        }
+        host = self.host()
+        for name, (third, code) in cases.items():
+            with self.subTest(case=name):
+                start = len(self.requests_of("okx", self.OKX_BALANCES))
+                self.okx_third({**third, "msg": name}, evaluations=1, tag=name)
+                body, _, _ = host.tool_full(
+                    "fundkit_transfer_prepare",
+                    {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"},
+                    timeout=240,
+                )
+                self.assertEqual(body["status"], "hold", body)
+                self.assertEqual([reason["code"] for reason in body["reasons"]], [code], body)
+                self.assertEqual(self.okx_balance_queries(start), [{"ccy": "USDT"}] * 3)
+        self.assertEqual(self.posts(), [])
+
     def test_real_bitget_bep20_withdrawal_is_never_built(self):
         host = self.host()
         body, _, _ = host.tool_full(

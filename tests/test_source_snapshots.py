@@ -22,7 +22,7 @@ from tests.test_contract_repair import RepairCase
 from tests.test_final_recheck import kucoin_row
 from tests.test_okx_quota_precision import FEE, cap
 from tests.test_venues import OKX_CURRENCIES
-from tests.venue_fixtures import OKX_FUNDING, OKX_TRADING, OKX_VALUATION, kucoin_quota_key
+from tests.venue_fixtures import OKX_FUNDING, OKX_TRADING, OKX_VALUATION, kucoin_quota_key, params_key
 
 MISSING = object()
 ABSENT = object()
@@ -220,3 +220,176 @@ class KucoinQuotaChainTests(RepairCase):
         # The request stays scoped to KuCoin's chainId.
         self.assertTrue(all(c["args"]["params"] == {"currency": "USDT", "chain": "bsc"} for c in quota_reads))
         self.assertEqual(len(self.dispatches()), 1)
+
+
+# --------------------------------------------------------------------------------------- round 18
+HEALTHY = ("812.44", "812.44")
+OKX_FETCH_BALANCE = params_key("call_read_method", "fetchBalance", {"type": "funding"})
+
+
+def okx_balance_reads(calls: list[dict]) -> list[dict]:
+    """fundkit's OKX funding reads: the raw asset/balances rows and any unified fetchBalance."""
+    return [
+        c
+        for c in calls
+        if c["args"].get("exchange") == "okx"
+        and c["args"].get("method") in ("privateGetAssetBalances", "fetchBalance")
+    ]
+
+
+class OkxWalletObservationTests(RepairCase):
+    """Round 18: the funding wallet's free USDT, the figure the plan shows and every recheck compares
+    with the debit, comes from a third fresh raw `asset/balances?ccy=USDT` snapshot, validated like the
+    two around the valuation (availBal within bal). Each source evaluation reads exactly three scoped
+    rows and no unified fetchBalance, so a third snapshot that contradicts itself, is malformed or is
+    short holds, whatever the two valuation-bracket snapshots show; an empty answer is zero."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fresh_host()
+
+    def third(self, answer: dict, *, evaluations: int = 1, tag: str = "") -> None:
+        """Each evaluation reads two healthy 812.44/812.44 snapshots, then `answer`. The unified funding
+        fetchBalance fixture is poisoned (1e9 free): any use of it would show."""
+
+        def change(f):
+            for row in f[OKX_CURRENCIES]["data"]:
+                row.update(wdQuota="50.00", usedWdQuota="0.00")
+            healthy = {**funding_answer(*HEALTHY), "msg": tag}
+            f[OKX_FUNDING] = {"__sequence": [healthy, healthy, answer] * evaluations}
+            f[OKX_FETCH_BALANCE] = {"USDT": {"free": 1_000_000_000, "used": 0, "total": 1_000_000_000}}
+            f[OKX_VALUATION] = {
+                "code": "0",
+                "data": [{"details": {"funding": "1000.00"}, "totalBal": "1000.00", "ts": "1764300000000"}],
+            }
+
+        self.set_venue("okx", change)
+
+    def healthy(self) -> None:
+        self.third(funding_answer(*HEALTHY), tag="healthy")
+
+    def assert_three_scoped_reads(self, start: int, evaluations: int) -> None:
+        reads = okx_balance_reads(self.calls())[start:]
+        self.assertEqual(
+            [(c["args"]["method"], c["args"].get("params")) for c in reads],
+            [("privateGetAssetBalances", {"ccy": "USDT"})] * (3 * evaluations),
+            reads,
+        )
+
+    def test_a_contradictory_third_snapshot_holds_at_prepare(self):
+        for bal, avail in (("1", "812.44"), ("812.43", "812.44"), ("0", "0.000001")):
+            with self.subTest(bal=bal, availBal=avail):
+                self.reset()
+                self.third(funding_answer(bal, avail), tag=f"{bal}/{avail}")
+                self.fresh_host()
+                start = len(okx_balance_reads(self.calls()))
+                body = self.prepare("okx", "binance", network="BEP20", amount="25")
+                self.assertEqual(body.get("status"), "hold", body)
+                self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+                detail = body["reasons"][0]["detail"]
+                self.assertIn(f"availBal {avail} above bal {bal}", detail, body)
+                self.assert_three_scoped_reads(start, 1)
+        self.assert_nothing_sent()
+
+    def test_a_contradictory_third_snapshot_around_the_card_sends_nothing(self):
+        self.boundary(
+            "okx",
+            "binance",
+            lambda: self.third(funding_answer("1", "812.44"), tag="around the card"),
+            inner="WITHDRAW_QUOTA_UNREADABLE",
+            reason="SOURCE_RECHECK_FAILED",
+            setup=self.healthy,
+            network="BEP20",
+            amount="25",
+        )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_the_contradiction_is_named_in_the_not_sent_detail(self):
+        for when in ("before the card", "after the approval"):
+            with self.subTest(when=when):
+                self.reset()
+                self.healthy()
+                self.fresh_host()
+
+                def change(when=when):
+                    self.third(funding_answer("1", "812.44"), tag=when)
+
+                def while_open(_params):
+                    change()
+                    return "approve"
+
+                host = self.card_host([while_open] if when == "after the approval" else [])
+                body = self.prepare_on(host, "okx", "binance", "25", network="BEP20")
+                self.assertEqual(body["plan"]["available"], "812.44 USDT in funding", body["plan"])
+                if when == "before the card":
+                    change()
+                result = self.confirm(host, body["planId"])
+                self.assertEqual(
+                    (result["status"], result.get("reason")), ("not-sent", "SOURCE_RECHECK_FAILED")
+                )
+                self.assertEqual(result.get("when"), when, result)
+                self.assertTrue(result["detail"].startswith("WITHDRAW_QUOTA_UNREADABLE"), result)
+                self.assertIn("availBal 812.44 above bal 1", result["detail"], result)
+                self.assertEqual(len(host.cards), 0 if when == "before the card" else 1)
+        self.assertEqual(self.dispatches(), [])
+
+    def test_a_valid_third_snapshot_is_the_available_figure_and_covers_the_debit(self):
+        self.third(funding_answer("50", "50"), evaluations=3, tag="50/50")
+        self.fresh_host()
+        start = len(okx_balance_reads(self.calls()))
+        sent = self.sends("okx", "binance", "25", network="BEP20")
+        self.assertEqual(sent["body"]["plan"]["available"], "50 USDT in funding", sent["body"]["plan"])
+        # OKX's fee model is unconfirmed: the debit is 25 or 25 + 0.02.
+        self.assertEqual(sent["body"]["plan"]["debit"], "25\u201325.02", sent["body"]["plan"])
+        self.assertEqual(sent["result"]["status"], "sent")
+        self.assertEqual(len(self.dispatches()), 1)
+        # Prepare, the recheck before the card and the one after the approval: three scoped reads each.
+        self.assert_three_scoped_reads(start, 3)
+
+    def test_a_short_third_snapshot_is_insufficient_at_every_boundary(self):
+        self.reset()
+        self.third(funding_answer("1", "1"), tag="1/1 prepare")
+        self.fresh_host()
+        body = self.prepare("okx", "binance", network="BEP20", amount="25")
+        self.assertEqual(self.hold_codes(body), ["INSUFFICIENT_BALANCE"], body)
+        self.assertIn("funding 1", body["reasons"][0]["detail"], body)
+        self.boundary(
+            "okx",
+            "binance",
+            lambda: self.third(funding_answer("1", "1"), tag="1/1 around the card"),
+            inner="INSUFFICIENT_BALANCE",
+            reason="SOURCE_RECHECK_FAILED",
+            setup=self.healthy,
+            network="BEP20",
+            amount="25",
+        )
+        self.assertEqual(self.dispatches(), [])
+
+    def test_malformed_and_empty_third_snapshots(self):
+        row = funding_answer(*HEALTHY)["data"][0]
+        cases = {
+            "availBal not a decimal": ({"code": "0", "data": [{**row, "availBal": "812.44x"}]}, "UNREADABLE"),
+            "availBal missing": (
+                {"code": "0", "data": [{k: v for k, v in row.items() if k != "availBal"}]},
+                "UNREADABLE",
+            ),
+            "bal a number": ({"code": "0", "data": [{**row, "bal": 812.44}]}, "UNREADABLE"),
+            "error code": ({"code": "50011", "msg": "Too Many Requests", "data": []}, "UNREADABLE"),
+            "two USDT rows": ({"code": "0", "data": [row, row]}, "UNREADABLE"),
+            "no data list": ({"code": "0", "data": None}, "UNREADABLE"),
+            # The documented empty answer: no USDT row is no USDT.
+            "empty": ({"code": "0", "data": []}, "EMPTY"),
+        }
+        for name, (answer, kind) in cases.items():
+            with self.subTest(case=name):
+                self.reset()
+                self.third(answer, tag=name)
+                self.fresh_host()
+                body = self.prepare("okx", "binance", network="BEP20", amount="25")
+                self.assertEqual(body.get("status"), "hold", body)
+                if kind == "EMPTY":
+                    self.assertEqual(self.hold_codes(body), ["INSUFFICIENT_BALANCE"], body)
+                    self.assertIn("funding 0", body["reasons"][0]["detail"], body)
+                else:
+                    self.assertEqual(self.hold_codes(body), ["WITHDRAW_QUOTA_UNREADABLE"], body)
+        self.assert_nothing_sent()

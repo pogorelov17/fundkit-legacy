@@ -672,12 +672,13 @@ class VenueRouteHoldTests(VenueTestCase):
                 lambda f: f[okx_rows]["data"][1].update(usedWdQuota="9999990"),
             ),
             ("okx", "ABOVE_WITHDRAW_MAX", lambda f: f[okx_rows]["data"][1].update(maxWd="20")),
+            # The funding wallet's USDT is the raw asset/balances row (read three times), not fetchBalance.
             (
                 "okx",
                 "INSUFFICIENT_BALANCE",
-                lambda f: f[params_key("call_read_method", "fetchBalance", {"type": "funding"})].update(
-                    USDT={"free": 1}
-                ),
+                lambda f: f[params_key("call_implicit_get", "privateGetAssetBalances", {"ccy": "USDT"})][
+                    "data"
+                ][0].update(bal="1", availBal="1"),
             ),
             ("bitget", "FEE_NOT_EXACT", lambda f: fee_of(f)["chains"][2].update(extraWithdrawFee="0.5")),
             ("bitget", "WITHDRAW_DISABLED", lambda f: fee_of(f)["chains"][2].update(withdrawable="false")),
