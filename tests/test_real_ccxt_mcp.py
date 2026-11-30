@@ -41,6 +41,7 @@ from tests.support import (
 from tests.test_manual import MANUAL
 from tests.test_native import NOTICE
 from tests.venue_fixtures import (
+    CONTRACTS,
     IDS,
     gate_evidence,
     gate_filler_rows,
@@ -790,6 +791,42 @@ class RealPlanFormTests(RealCcxtMcpTests):
     def test_real_binance_shared_explorer_origin_holds_with_eth_listed_first(self):
         # ccxt picks BSC (last): ERC20 fails ccxt's unified network, BEP20 only fundkit's origin check.
         self.assert_shared_explorer_origin_holds(True, {"BEP20": "AMBIGUOUS_ROWS", "ERC20": "WRONG_CHAIN"})
+
+    def test_real_binance_list_row_must_agree_with_the_single_address_read(self):
+        """Round 17, ruling 5 (pinned controls): ccxt derives Binance's unified address from the
+        single-address answer, so the unified-vs-raw conflict is fake-only (tests/test_unified_agreement.py).
+        Through the pinned parser the raw list row must still agree with that answer field by field, and the
+        message names the field: another address holds on the address, another tag on the tag; the
+        unchanged rows plan."""
+        _, answer = self.binance_space_answers()
+        overrides = self.home / "recorder-overrides.json"
+        base = answer("BEP20")
+        overrides.write_text(json.dumps(base))
+        self.unlock_from_card()
+        host = T3Host(self.host_env)
+        self.hosts.append(host)
+        other = "0x" + "ab" * 20
+        for name, change, field, absent in (
+            ("another address", {"address": other}, "address", "tag"),
+            ("another tag", {"tag": "12345"}, "tag", "address"),
+        ):
+            with self.subTest(case=name):
+                changed = copy.deepcopy(base)
+                changed["/sapi/v1/capital/deposit/address/list"][0].update(change)
+                overrides.write_text(json.dumps(changed))
+                shown, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": "binance", "network": "BEP20"}, timeout=120
+                )
+                self.assertTrue(is_error, shown)
+                self.assertEqual((shown["error"], shown["address"]), ("READS_DISAGREE", None), shown)
+                self.assertIn(field, shown["message"], shown)
+                self.assertNotIn(absent, shown["message"], shown)
+                body, _, _ = host.tool_full("fundkit_transfer_prepare", TEN_TO_BINANCE, timeout=180)
+                self.assertEqual([r["code"] for r in body.get("reasons", [])], ["READS_DISAGREE"], body)
+        overrides.write_text(json.dumps(base))
+        body, _, _ = host.tool_full("fundkit_transfer_prepare", TEN_TO_BINANCE, timeout=180)
+        self.assertEqual(body["status"], "ready", body)
+        self.assertEqual((host.cards, self.posts()), ([], []))
 
 
 if __name__ == "__main__":
@@ -1792,3 +1829,195 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
                 self.assertTrue(is_error, body)
                 self.assertEqual(body["error"], code, body)
         self.assertEqual(len(self.wire()), before)
+
+    # ----------------------------------------------------------------- round 17 (pinned parser)
+
+    def real_lookup(self, host, venue: str, code: str) -> tuple[dict, bool]:
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": venue, "network": code}, timeout=180
+        )
+        return body, is_error
+
+    def real_prepare(self, host, source: str, destination: str, network: str = "BEP20") -> dict:
+        body, is_error, _ = host.tool_full(
+            "fundkit_transfer_prepare",
+            {"from": source, "to": destination, "amount": "25", "network": network},
+            timeout=240,
+        )
+        self.assertFalse(is_error, body)
+        return body
+
+    def test_real_okx_funding_snapshot_keeps_available_within_the_balance(self):
+        """Ruling 1: an asset/balances snapshot with availBal above bal proves no availability, no quota."""
+        path = "/api/v5/asset/balances"
+        base = real_venue_answers.okx()[path]
+        free = real_venue_answers.FREE
+        host = self.host()
+        for name, bal, avail, status in (
+            ("availBal above bal", "812.43", "812.44", "hold"),
+            ("equal (control)", free, free, "ready"),
+            ("below (control)", "900", free, "ready"),
+        ):
+            with self.subTest(case=name):
+                row = {**base["data"][0], "bal": bal, "availBal": avail}
+                self.set_answer("okx", path, {**base, "data": [row]})
+                body = self.real_prepare(host, "okx", "binance")
+                self.assertEqual(body["status"], status, body)
+                if status == "hold":
+                    self.assertEqual(
+                        [r["code"] for r in body["reasons"]], ["WITHDRAW_QUOTA_UNREADABLE"], body
+                    )
+                    self.assertIn(f"availBal {avail} above bal {bal}", body["reasons"][0]["detail"], body)
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_kucoin_quota_chain_names_the_selected_chain(self):
+        """Ruling 2: the quota's chain and currencies' chainName, both nonblank strings, exactly equal."""
+        path = "/api/v1/withdrawals/quotas"
+        host = self.host()
+        before = len(self.requests_of("kucoin", path))
+        for name, change, expected in (
+            ("chain absent", lambda quota: quota.pop("chain"), "SOURCE_FIELDS"),
+            ("chain null", lambda quota: quota.update(chain=None), "SOURCE_FIELDS"),
+            ("chain blank", lambda quota: quota.update(chain=" "), "SOURCE_FIELDS"),
+            ("another chain", lambda quota: quota.update(chain="ERC20"), "WRONG_CHAIN"),
+            ("bsc named BEP20 (control)", lambda quota: None, None),
+        ):
+            with self.subTest(case=name):
+                answer = real_venue_answers.kucoin()[path]
+                change(answer["data"])
+                self.set_answer("kucoin", path, answer)
+                body = self.real_prepare(host, "kucoin", "binance")
+                if expected:
+                    self.assertEqual([r["code"] for r in body.get("reasons", [])], [expected], body)
+                else:
+                    self.assertEqual(body["status"], "ready", body)
+        quota_reads = self.requests_of("kucoin", path)[before:]
+        self.assertTrue(quota_reads)
+        self.assertEqual(
+            {tuple(sorted(r["query"].items())) for r in quota_reads},
+            {(("chain", "bsc"), ("currency", "USDT"))},
+        )
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])
+
+    def test_real_okx_gated_row_carries_the_chains_contract_suffix(self):
+        """Ruling 3: the gated read (first) and the raw read (second) are two answers of deposit-address; each
+        selected BEP20 row must end the BSC contract. BEP20 and ERC20 share one address and verify."""
+        path = "/api/v5/asset/deposit-address"
+        base = real_venue_answers.okx()[path]
+
+        def answer(ct_addr):
+            data = copy.deepcopy(base)
+            for row in data["data"]:
+                if row["chain"] == "USDT-BSC":
+                    if ct_addr is None:
+                        row.pop("ctAddr")
+                    else:
+                        row["ctAddr"] = ct_addr
+            return data
+
+        good, wrong, missing = answer(CONTRACTS["BEP20"][-6:]), answer(CONTRACTS["ERC20"][-6:]), answer(None)
+        host = self.host()
+        for name, first, second, where in (
+            ("gated row with the ERC20 suffix", wrong, good, "gated"),
+            ("gated row without ctAddr", missing, good, "gated"),
+            ("raw row with the ERC20 suffix", good, wrong, "address row"),
+            ("raw row without ctAddr", good, missing, "address row"),
+        ):
+            with self.subTest(case=name):
+                self.set_answer("okx", path, {"__sequence": [first, second]})
+                body, is_error = self.real_lookup(host, "okx", "BEP20")
+                self.assertTrue(is_error, body)
+                self.assertEqual(body["error"], "CONTRACT_MISMATCH", body)
+                self.assertIn("ctAddr", body["message"], body)
+                self.assertIn(where, body["message"], body)
+        self.set_answer("okx", path, base)
+        self.assertEqual(venue_address("okx", "BEP20"), venue_address("okx", "ERC20"))
+        for code in ("BEP20", "ERC20"):
+            with self.subTest(case="shared address", network=code):
+                body, is_error = self.real_lookup(host, "okx", code)
+                self.assertFalse(is_error, body)
+                self.assertEqual(body["address"], venue_address("okx", code))
+        self.assertEqual(self.posts(), [])
+
+    def test_real_gate_gated_rows_payment_id_is_read_as_strictly_as_the_raw_rows(self):
+        """Ruling 4: Gate's raw read (first) and the gated read (second) answer the same endpoint; the gated
+        read's own row must carry payment_id as a string equal to the raw row's. The pinned parser leaves the
+        unified tag null for a raw "" (no claim); the exact TON memo verifies."""
+        path = "/api/v4/wallet/deposit_address"
+        base = real_venue_answers.gate()[path]
+
+        def answer(code, value):
+            data = copy.deepcopy(base)
+            for row in data["multichain_addresses"]:
+                if row["chain"] == IDS["gate"][code]:
+                    row["payment_id"] = value
+            return data
+
+        ton = venue_memo("gate", "TON")
+        host = self.host()
+        for code, name, value in (
+            ("BEP20", "null", None),
+            ("BEP20", "a number", 0),
+            ("BEP20", "a memo", "12345"),
+            ("TON", "padded", f" {ton}"),
+            ("TON", "another memo", "1029384757"),
+        ):
+            with self.subTest(network=code, case=name):
+                self.set_answer("gate", path, {"__sequence": [base, answer(code, value)]})
+                body, is_error = self.real_lookup(host, "gate", code)
+                self.assertTrue(is_error, body)
+                self.assertEqual(body["error"], "READS_DISAGREE", body)
+                self.assertIn("payment_id", body["message"], body)
+        self.set_answer("gate", path, base)
+        for code in ("BEP20", "TON"):
+            with self.subTest(case="control", network=code):
+                body, is_error = self.real_lookup(host, "gate", code)
+                self.assertFalse(is_error, body)
+                self.assertIn("fetchDepositAddress", body["source"]["reads"])
+                self.assertEqual(body["memo"]["value"], venue_memo("gate", code))
+        self.assertEqual(self.posts(), [])
+
+    def test_real_unified_fields_follow_the_raw_rows(self):
+        """Ruling 5 (pinned controls): the pinned parser builds OKX's unified tag and WhiteBIT's unified
+        fields from the raw answer, so the explicit unified conflicts are fake-only. Pinned: an OKX memo that
+        differs between the two reads holds on the memo; WhiteBIT's unset unified network verifies;
+        WhiteBIT's raw memo "" holds although the pinned unified tag is null; the unchanged answers verify."""
+        okx_path = "/api/v5/asset/deposit-address"
+        base = real_venue_answers.okx()[okx_path]
+        other = copy.deepcopy(base)
+        for row in other["data"]:
+            if row["chain"] == "USDT-TON":
+                row["addrEx"] = {"comment": "7654322"}
+        host = self.host()
+        self.set_answer("okx", okx_path, {"__sequence": [other, base]})
+        body, is_error = self.real_lookup(host, "okx", "TON")
+        self.assertTrue(is_error, body)
+        self.assertEqual(body["error"], "READS_DISAGREE", body)
+        self.assertIn("memo", body["message"], body)
+        self.assertNotIn("address", body["message"], body)
+        self.set_answer("okx", okx_path, base)
+        body, is_error = self.real_lookup(host, "okx", "TON")
+        self.assertFalse(is_error, body)
+        self.assertEqual(body["memo"]["value"], venue_memo("okx", "TON"))
+        key = "POST /api/v4/main-account/address"
+        for code, change, error in (
+            ("BEP20", None, None),
+            ("TON", None, None),
+            ("BEP20", "", "MEMO_REQUIRED_MISSING"),
+        ):
+            with self.subTest(venue="whitebit", network=code, memo=change):
+                answer = real_venue_answers.whitebit(code)[key]
+                if change is not None:
+                    answer["account"]["memo"] = change
+                self.set_answer("whitebit", key, answer)
+                body, is_error = self.real_lookup(host, "whitebit", code)
+                if error:
+                    self.assertTrue(is_error, body)
+                    self.assertEqual(body["error"], error, body)
+                else:
+                    self.assertFalse(is_error, body)
+                    self.assertEqual(body["memo"]["value"], venue_memo("whitebit", code))
+        self.restore_answers()
+        self.assertEqual(self.posts(), [])

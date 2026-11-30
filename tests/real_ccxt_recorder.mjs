@@ -17,6 +17,9 @@
 // answers for the key it is asked about); the wire records that query value only as a hash.
 // An answer {"__byQuery": "<name>", "answers": {"<value>": answer}} answers by that query parameter
 // (Gate's saved_address pages by `page`); a value it does not list answers an empty list.
+// An answer {"__sequence": [a, b, ...]} answers the n-th matching request of this process with item n,
+// the last item repeating (counted per exchange id, answer key and sequence, so a new sequence starts
+// again from its first item): two reads of one endpoint in one check can answer differently.
 // $HOME/recorder-delays.json, when present, delays answers per exchange id and answer key
 // ({"whitebit": {"POST /api/v4/main-account/balance": 300}}, in ms), and every signed request's
 // start and end time, process, path and body nonce go to $HOME/wire-times.jsonl, so a test can show
@@ -45,6 +48,8 @@ const KEY_HEADERS = [
 ];
 // Query parameters that only sign a request; they are not recorded.
 const SIGNING_PARAMS = new Set(['signature', 'timestamp', 'recvWindow']);
+// Requests answered so far per sequence answer (see __sequence above).
+const SEQUENCE_READS = new Map();
 const BINANCE_BSC = '0x1B6C0D8D0Af0A3a0B6f6E4e5BC6A7F2d3c4E5F60';
 const KEY_CHECK_ANSWERS = {
   '/api/v5/account/config': { code: '0', data: [{ uid: 'UID-REAL-OKX', perm: 'read_only,withdraw' }] },
@@ -232,6 +237,12 @@ async function answerOf(url, method, headers, body) {
   for (const answers of [overrides, venues, KEY_CHECK_ANSWERS]) {
     if (!Object.hasOwn(answers, answerKey)) continue;
     let answer = answers[answerKey];
+    if (answer && typeof answer === 'object' && Array.isArray(answer.__sequence)) {
+      const counter = `${this.id} ${answerKey} ${JSON.stringify(answer.__sequence)}`;
+      const index = SEQUENCE_READS.get(counter) ?? 0;
+      SEQUENCE_READS.set(counter, index + 1);
+      answer = answer.__sequence[Math.min(index, answer.__sequence.length - 1)];
+    }
     if (answer && typeof answer === 'object' && typeof answer.__byQuery === 'string') {
       const value = parsed.searchParams.get(answer.__byQuery);
       answer = Object.hasOwn(answer.answers ?? {}, value) ? answer.answers[value] : [];
