@@ -667,15 +667,27 @@ class OkxQuotaRecheckTests(BindingTestCase):
             for call in self.calls()[calls_before:]
             if call["name"] == "call_implicit_get" and call["args"].get("account") == plan_alias
         ]
-        # Before the card and after the approval: the quota row, funding USDT, valuation, funding again.
+        # Before the card and after the approval: the quota row, funding USDT, valuation, funding again,
+        # then the funding USDT a third time for the wallet's available figure (round 18), all scoped.
         for method in (
             "privateGetAssetCurrencies",
             "privateGetAssetBalances",
             "privateGetAssetAssetValuation",
         ):
             self.assertEqual(
-                plan_reads.count(method), 2 if method != "privateGetAssetBalances" else 4, plan_reads
+                plan_reads.count(method), 2 if method != "privateGetAssetBalances" else 6, plan_reads
             )
+        plan_calls = [c for c in self.calls()[calls_before:] if c["args"].get("account") == plan_alias]
+        self.assertEqual(
+            {
+                str(c["args"].get("params"))
+                for c in plan_calls
+                if c["args"].get("method") == "privateGetAssetBalances"
+            },
+            {str({"ccy": "USDT"})},
+        )
+        # No unified fetchBalance: its unscoped asset/balances read is not the checked row.
+        self.assertFalse([c for c in plan_calls if c["args"].get("method") == "fetchBalance"], plan_calls)
 
 
 class BitgetUnifiedAccountTests(BindingTestCase):
