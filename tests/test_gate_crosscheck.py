@@ -265,6 +265,7 @@ class GateGatedSuccessTests(RepairCase):
             "no row": lambda answer: {k: v for k, v in answer.items() if k != "info"},
             "another network": lambda answer: {**answer, "network": "ERC20"},
             "a memo the raw row lacks": lambda answer: {**answer, "tag": "12345"},
+            "another currency": lambda answer: {**answer, "currency": "USDC"},
         }
 
     def test_a_success_without_an_agreeing_obtained_recipient_holds(self):
@@ -303,6 +304,13 @@ class GateGatedSuccessTests(RepairCase):
                 self.assertIn("fetchDepositAddress", body["source"]["reads"])
                 self.assertEqual(body["address"], address("gate", code))
                 self.assertEqual(body["memo"]["value"], memo("gate", code))
+        # ccxt 4.5.85 leaves Gate's unified currency unset (null over ccxt-mcp): no asset claim, verified.
+        self.reset()
+        self.gated(lambda answer: {**answer, "currency": None})
+        self.fresh_host()
+        body, is_error = self.address("gate", "BEP20")
+        self.assertFalse(is_error, body)
+        self.assertIn("fetchDepositAddress", body["source"]["reads"])
         # The documented string marker "0" is obtained too.
         self.reset()
         self.gated(lambda answer: {**answer, "info": {**answer["info"], "obtain_failed": "0"}})
