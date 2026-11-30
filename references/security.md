@@ -225,8 +225,12 @@ used for its key rights only.
   the session daemon computes from the credentials it holds (Gate: also to the user ID Gate's key
   check shows); a file counts only after the operator imported it into the session from a terminal
   (`fundkit evidence import`, refused for a host broker), and a change after the import, another or
-  rotated key, or another account ID holds. A plan's source key must still have the fingerprint it
-  was prepared with (`CREDENTIALS_CHANGED`). This does not stop a process that already runs as the
+  rotated key, or another account ID holds. A plan registers only with both profiles it was read
+  with and their keys' fingerprints; its source key must still have the fingerprint it was prepared
+  with, and so must every destination profile a recheck opens for it (`viaPlan`), reused or started
+  afresh after a reconnection: a rotated or replaced destination key is refused before the profile
+  starts, so nothing is read with it, before the card or while it is open (`CREDENTIALS_CHANGED`,
+  inside `DESTINATION_RECHECK_FAILED`). This does not stop a process that already runs as the
   operator with a terminal ([operator evidence](recipients.md#import-into-the-session));
 - MEXC's `apiKeyInfo` read (`GET /api/v3/apiKeyInfo`, the key's own permissions) is forwarded on
   every role and on a plan profile; the session adds the profile's own `accessKey` to it, replacing
@@ -448,7 +452,13 @@ the source venue's own `withdrawArgs` from the fields the card shows, compares i
 (the amount as an exact decimal) and compares the plan with the session's registration (`plan-get`);
 the session forwards the withdrawal only with the registered arguments and the registered digest. A
 plan resealed to show 4 USDT over a call of 40, a new recipient over the old call, another cap or
-dropped evidence is `PLAN_FIELDS` (changed arguments: `PLAN_ARGS_CHANGED`) and sends nothing.
+dropped evidence is `PLAN_FIELDS` (changed arguments: `PLAN_ARGS_CHANGED`) and sends nothing. A plan is
+always loaded by the id it is asked for, and the id inside the file must be that id: another plan's
+sealed file copied over it (`FK-A.json` holding `FK-B`) is `PLAN_TAMPERED` on confirm and unknown on
+status, so neither plan's card, registration, journal or result is touched; after the approval the
+reload by the card's id is `PLAN_FIELDS`. The session itself refuses a registration without a
+well-formed digest (`BAD_PLAN`) and a plan withdrawal whose digest is missing or another
+(`PLAN_FIELDS`), whatever the caller.
 
 Operator check after `fundkit install` and a first card (no values are printed):
 
