@@ -773,7 +773,7 @@ Use one alias with `"funds": "live"` for every read below.
    with `<chain>` from step 3. This raw endpoint is not funds-gated, so never use it alone or
    instead of step 3. Require `retCode: 0`, `result.coin: "USDT"` and exactly one entry in
    `result.chains`, whose `chain`, `addressDeposit`, `tagDeposit` and `contractAddress` equal
-   step 3's `info`.
+   step 3's `info`, and whose `addressDeposit` equals step 3's unified `address`.
 
    Step 3 establishes permission and supplies a comparison value. Its normalized output cannot
    establish how many raw rows Bybit returned on that earlier request. Use only the unique
