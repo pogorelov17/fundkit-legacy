@@ -62,7 +62,18 @@ fee and memo to the exchange. It works in T3 Code, Claude Code and Codex. The he
 standard library plus the pinned QR decoder `jsqr@1.4.0`) connects exchange accounts for one
 session, from a single Doppler config or from API credentials entered manually in private cards,
 and adds two native tools: a verified deposit address with an inline QR, and an
-exchange-to-exchange transfer confirmed on one bound card.
+exchange-to-exchange transfer confirmed on one bound card. They serve all eight venues on both
+ends: Binance, Bybit, OKX, Bitget, Gate, KuCoin and MEXC from live reads, and WhiteBIT (and Gate as
+a source) also from the operator's local evidence file, marked `conditional`
+([operator evidence](references/recipients.md#operator-evidence)): each record is bound to one API
+key's fingerprint (`fundkit evidence fingerprint <venue>`) and is used only after the operator imports
+the file into the session from a terminal (`fundkit evidence import <venue>`). Those are one-time
+enrollment facts (entity, contract pins, key rights, WhiteBIT's allowlist setting); every amount is read live, and no transfer asks
+for an operator-typed value. A WhiteBIT source's withdrawable USDT is read automatically (main balance
+and withdrawable balance, signed in the session) and bounded without any exchange rate
+([withdrawable USDT](references/recipients.md#withdrawable-usdt)). Gate and WhiteBIT as
+destination run only in a session started with `--allow-provisioning` for that venue
+([by venue](references/recipients.md#native-tools-by-venue)).
 
 ## What you ask and what you get
 
@@ -82,8 +93,15 @@ English, so the agent shows the plan in your language in the chat just before th
 **`Move 300 USDT from Bybit to Binance`**
 
 - either a **hold** with the exact reason and nothing sent, never a request to look something up;
-- or a **plan**: route, network, amount, fee, what leaves A and what arrives on B, the recipient
-  and memo read from B's own account, and an expiry;
+- or a **plan**: route, network, amount, fee, what leaves A, B's deposit fee (charged on what
+  reaches B's address) and what arrives on B, worked out for each way A may take its fee, the
+  recipient and memo read from B's own account, and an expiry. The amount is the withdrawal amount unless
+  the request says it is the most that may leave A (`amountType: "debit"`) or the least that
+  must arrive on B (`"credit"`);
+- into KuCoin, whose reads show no deposit fee, only a source debit is planned: the debit, A's
+  fee and the verified route are exact, and KuCoin's fee and the credit are shown as unknown
+  ("Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена.") in the plan, on the card and
+  in the status; a withdrawal amount or a target credit into KuCoin holds;
 - then **one confirmation card** with every plan field, the plan id and its hash. Approve sends
   exactly one withdrawal. Decline, closing the card or no answer sends nothing. A plan is never
   sent twice, whatever is repeated or restarted, and anything after the credit is a separate
@@ -99,9 +117,10 @@ English, so the agent shows the plan in your language in the chat just before th
 > 0.5 USDT included, as long as every other read of that exchange is verified and healthy. The
 > rule is the same for all eight exchanges, for transfers and for top-ups from any wallet.
 > fundkit is USDT only: any other coin is refused. A minimum the exchange publishes, 0
-> included, is enforced. A malformed or contradicted one holds, and a native plan with an
-> unknown minimum is read again before the card and after the approval
-> ([rule](references/deposit-minimum.md)).
+> included, is enforced. A malformed or contradicted one holds
+> ([rule](references/deposit-minimum.md)). Every native plan reads both exchanges again before
+> the card and after the approval, right before the withdrawal; any change or failed read sends
+> nothing ([rechecks](references/recipients.md#native-tools-by-venue)).
 
 ## Quick start
 
@@ -239,9 +258,10 @@ exchange are in [`exchanges.md`](references/exchanges.md) and
   host's native form, after the operator's one-time
   [setup record](references/security.md#setup-record). Where B publishes no deposit minimum, the
   minimum is [unknown](references/deposit-minimum.md) and the plan carries the 1 USDT
-  recommendation, not a check. Where B documents no deposit fee, the route holds unless you
-  supply that value from B's deposit page for that plan
-  ([per-plan human-read fact](SKILL.md#per-plan-human-read-facts)). The minimum rule in these
+  recommendation, not a check; you may add B's own minimum from its deposit page for that plan
+  ([per-plan human-read fact](SKILL.md#per-plan-human-read-facts)). Where B documents no deposit
+  fee (KuCoin while its fields are empty), the route holds in these agent procedures (their
+  reconciliation needs an expected credit); the native tool plans it from a source debit only. The minimum rule in these
   flows is an agent procedure that has not been re-run as a test.
 - **Funding ↔ trading/margin** on one exchange.
 - **Hyperliquid**: watch-only margin and position checks by public address.
@@ -329,7 +349,9 @@ phone scan of the QR has been done. The credentials choice and the manual entry 
 only against the simulated T3 host, not yet on real T3 Code. Offline,
 [`tests/test_native.py`](tests/test_native.py) and [`tests/test_manual.py`](tests/test_manual.py)
 cover the credentials choice, manual entry, the secret-file handoff, the verified QR, the
-destination minimum and the plan card with a fake ccxt-mcp and a T3-shaped host; the runs against the pinned ccxt-mcp and the documented flows
+destination minimum and the plan card with a fake ccxt-mcp and a T3-shaped host, and
+[`tests/test_venues.py`](tests/test_venues.py) every venue's address on four chains and all 56
+directed pairs, with negative cases per venue; the runs against the pinned ccxt-mcp and the documented flows
 are in [`ccxt-mcp.md`](references/ccxt-mcp.md#verification).
 
 Not verified beyond those address reads: real accounts, modes, available amounts, fee models,

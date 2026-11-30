@@ -4,8 +4,8 @@
 //
 // Behavior the tests rely on:
 //   * key checks (call_implicit_get on a venue's key-check method) answer with key metadata that,
-//     like the real venues', also names an account UID, from $HOME/fake-uids.json ({"okx": "..."})
-//     or UID-<EXCHANGE>-1; exchanges listed in $HOME/fake-key-check-errors.json fail it (AUTH_FAILED);
+//     like the real venues', also names an account UID, from $HOME/fake-uids.json ({"okx": "..."},
+//     or {"okx:<sha256 of the API key>": "..."} for one key) or UID-<EXCHANGE>-1; exchanges listed in $HOME/fake-key-check-errors.json fail it (AUTH_FAILED);
 //   * the UID-only reads older instructions used answer with just the UID;
 //   * every other call_implicit_get echoes the credentials back, raw, JSON-escaped and
 //     URL-encoded, the way a careless exchange error might;
@@ -13,13 +13,23 @@
 //   * withdraw and transfer ask for the native form like ccxt-mcp (elicitation/create with one
 //     required boolean `confirm` and ccxt-mcp's exact message format), check maxTransferValue,
 //     and record a dispatch only when not dryRun;
+//   * every JSON-RPC response it receives (a native form answer) is recorded by id;
+//   * fundkit_typed_read answers from fixtures "fundkit_typed_read:<read>" (a {"__sequence": [...]}
+//     answers its items in turn; so does a call_implicit_get or call_read_method fixture, and a raw list a
+//     typed read narrows, each new sequence from its start);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
 //     answers call_implicit_get / call_read_method in ccxt-mcp's envelope {ok, data}; a value
-//     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call.
+//     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call;
+//   * a result larger than ccxt-mcp's 80000-character budget is cut the way ccxt-mcp cuts it.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { typedRead } from '../lib/venues/typed-reads.mjs';
+
+// The ccxt implicit method of the endpoint behind each narrowed public typed read.
+const IMPLICIT_OF = { 'whitebit:usdtAsset': 'v4PublicGetAssets', 'whitebit:usdtFees': 'v4PublicGetFee' };
 
 const HOME = process.env.HOME || '/nonexistent';
 const EVENTS_PATH = path.join(HOME, 'fake-ccxt-events.jsonl');
@@ -32,7 +42,7 @@ const KEY_CHECKS = {
   binance: ['sapiGetAccountApiRestrictions', 'uid'],
   bybit: ['privateGetV5UserQueryApi', 'userID'],
   okx: ['privateGetAccountConfig', 'uid'],
-  bitget: ['privateSpotGetV2SpotAccountInfo', 'userId'],
+  bitget: ['privateUtaGetV3AccountInfo', 'userId'],
   mexc: ['spotPrivateGetAccount', 'uid'],
   kucoin: ['privateGetUserApiKey', 'uid'],
   gate: ['privateAccountGetDetail', 'user_id'],
@@ -52,6 +62,7 @@ const TOOL_NAMES = [
   'withdraw',
   'transfer',
   'get_deposit_address',
+  'fundkit_typed_read',
 ];
 
 const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -81,7 +92,20 @@ record({
   envHashes: Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name, sha256(value)])),
 });
 
+/** The UID override for this key ("<exchange>:<sha256 of the API key>"), or null. */
+function keyUid() {
+  try {
+    const overrides = JSON.parse(fs.readFileSync(UID_OVERRIDES_PATH, 'utf8'));
+    return overrides[`${exchange}:${sha256(credential('APIKEY') ?? '')}`] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function accountUid() {
+  // A per-key override first: two keys of one exchange can be two accounts.
+  const byKey = keyUid();
+  if (byKey) return byKey;
   try {
     const overrides = JSON.parse(fs.readFileSync(UID_OVERRIDES_PATH, 'utf8'));
     if (overrides[exchange]) return overrides[exchange];
@@ -92,6 +116,7 @@ function accountUid() {
 }
 
 let hostCapabilities = {};
+const sequenceCounts = new Map();
 let nextRequestId = 1;
 const pendingAnswers = new Map();
 
@@ -124,11 +149,48 @@ function fixture(tool, args) {
   return Object.hasOwn(fixtures, specific) ? fixtures[specific] : fixtures[base];
 }
 
+// A fixture value "__FUNDKIT_OWN_APIKEY__" stands for this profile's own API key (MEXC apiKeyInfo
+// answers with the key it was asked about); the session redacts it on the way out.
+const OWN_KEY = '"__FUNDKIT_OWN_APIKEY__"';
+
+// ccxt-mcp 0.1.3's result budget (js/format.js MAX_RESULT_CHARS and toContent): a list is halved
+// until it fits, anything else too large is replaced by a truncation marker. The fake does the same,
+// so a payload the real server cannot return in full is lost here too.
+const MAX_RESULT_CHARS = 80000;
+
+function fitted(body) {
+  if (JSON.stringify(body).length <= MAX_RESULT_CHARS) return body;
+  if (Array.isArray(body.data)) {
+    let items = body.data;
+    while (items.length > 1) {
+      items = items.slice(0, Math.max(1, Math.floor(items.length / 2)));
+      const candidate = { ...body, data: items, meta: { ...body.meta, truncated: true } };
+      if (JSON.stringify(candidate).length <= MAX_RESULT_CHARS) return candidate;
+    }
+  }
+  return {
+    ...body,
+    data: {
+      truncated: true,
+      reason: 'the payload exceeds the host tool-result size limit and cannot be returned in full',
+    },
+    meta: { ...body.meta, truncated: true },
+  };
+}
+
 function envelope(data) {
   if (data && typeof data === 'object' && data.__error) {
     return textResult({ ok: false, error: { retryable: false, ...data.__error } }, true);
   }
-  return textResult({ ok: true, data, meta: { exchange } });
+  const text = JSON.stringify(data ?? null).replaceAll(OWN_KEY, JSON.stringify(credential('APIKEY') ?? ''));
+  return textResult(fitted({ ok: true, data: JSON.parse(text), meta: { exchange } }));
+}
+
+/** The call as recorded: a key the session adds to a request (MEXC accessKey) only as its hash. */
+function recorded(args) {
+  const accessKey = args?.params?.accessKey;
+  if (typeof accessKey !== 'string') return args;
+  return { ...args, params: { ...args.params, accessKey: `sha256:${sha256(accessKey)}` } };
 }
 
 function implicitGet(args) {
@@ -208,7 +270,7 @@ async function moneyMove(name, args) {
 }
 
 async function callTool(name, args) {
-  record({ type: 'call', name, args });
+  record({ type: 'call', name, args: recorded(args) });
   switch (name) {
     case 'get_safety_status':
       return textResult({
@@ -239,15 +301,62 @@ async function callTool(name, args) {
     case 'get_balance':
       return textResult({ USDT: { free: 1000, used: 0, total: 1000 } });
     case 'call_implicit_get': {
-      const data = fixture(name, args);
-      return data === undefined ? implicitGet(args) : envelope(data);
+      let data = fixture(name, args);
+      if (data === undefined) return implicitGet(args);
+      // {"__sequence": [...]} answers its items in turn, then the last; each new sequence starts over.
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `implicit:${args.method}:${crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex')}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
+      // A key-check fixture answers with another account's UID for a key that has its own override.
+      const keyCheck = KEY_CHECKS[exchange];
+      if (keyCheck && args.method === keyCheck[0] && keyUid() && data && typeof data === 'object') {
+        return envelope({ ...data, [keyCheck[1]]: keyUid() });
+      }
+      return envelope(data);
     }
     case 'call_read_method': {
-      const data = fixture(name, args);
+      let data = fixture(name, args);
+      // {"__sequence": [...]} answers its items in turn, then the last; each new sequence starts over.
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `method:${args.method}:${crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex')}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
       if (data !== undefined) return envelope(data);
       const delayMs = Number(args.params?.fakeDelayMs ?? 0);
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return textResult({ method: args.method, rows: [] });
+    }
+    case 'fundkit_typed_read': {
+      // The profile host's typed reads (lib/session/ccxt-host.mjs), answered from fixtures keyed
+      // "fundkit_typed_read:<read>"; {"__sequence": [...]} answers its items in turn, then the last.
+      let data = fixture(name, { method: args.read });
+      // A narrowed public read (`select`) answers from the raw list fixture of the same endpoint,
+      // narrowed by fundkit's own selection, as the profile host does before serializing.
+      const spec = typedRead(exchange, args.read);
+      if (data === undefined && spec?.select) {
+        let raw = fixture('call_implicit_get', { method: IMPLICIT_OF[`${exchange}:${args.read}`] });
+        // A raw list given as {"__sequence": [...]} is answered item by item, each narrowed in turn.
+        if (raw && typeof raw === 'object' && Array.isArray(raw.__sequence)) {
+          const key = `raw:${args.read}:${crypto.createHash('sha256').update(JSON.stringify(raw)).digest('hex')}`;
+          const count = sequenceCounts.get(key) ?? 0;
+          sequenceCounts.set(key, count + 1);
+          raw = raw.__sequence[Math.min(count, raw.__sequence.length - 1)];
+        }
+        if (raw !== undefined) data = raw?.__error ? raw : spec.select(raw);
+      }
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `typed:${args.read}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
+      if (data === undefined) return failure('UNKNOWN_READ');
+      return envelope(data);
     }
     case 'withdraw':
     case 'transfer':
@@ -272,6 +381,7 @@ function initialize(message) {
 
 function onMessage(message) {
   if (message.method === undefined) {
+    record({ type: 'response', id: message.id ?? null });
     const resolve = pendingAnswers.get(message.id);
     pendingAnswers.delete(message.id);
     resolve?.(message);

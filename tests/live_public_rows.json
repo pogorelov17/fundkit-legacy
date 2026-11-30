@@ -1,0 +1,466 @@
+{
+  "readAt": "2026-11-29T14:26Z",
+  "note": "Keyless public answers, read with curl on 2026-11-29 (UTC), narrowed to the USDT rows of TRC20, BEP20, ERC20 and TON; values verbatim. The other venues (Binance, Bybit, OKX, MEXC) publish their USDT network data only to signed reads, which were not made.",
+  "kucoin": {
+    "url": "https://api.kucoin.com/api/v3/currencies/USDT",
+    "chains": [
+      {
+        "chainName": "TON",
+        "chainId": "ton",
+        "withdrawalMinSize": "1",
+        "withdrawMinSize": "1",
+        "depositMinSize": "0.1",
+        "withdrawFeeRate": "0",
+        "withdrawalMinFee": "0.5",
+        "withdrawMinFee": "0.5",
+        "isWithdrawEnabled": true,
+        "isDepositEnabled": true,
+        "confirms": 1,
+        "preConfirms": 1,
+        "contractAddress": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+        "withdrawPrecision": 6,
+        "maxWithdraw": null,
+        "maxDeposit": null,
+        "needTag": true,
+        "addressRegex": "^[UE]Q[0-9a-zA-Z\\_\\-\\+\\/]{46,50}$",
+        "memoRegex": "^[a-zA-Z0-9]{0,32}$"
+      },
+      {
+        "chainName": "BEP20",
+        "chainId": "bsc",
+        "withdrawalMinSize": "5",
+        "withdrawMinSize": "5",
+        "depositMinSize": "0.1",
+        "withdrawFeeRate": "0",
+        "withdrawalMinFee": "1",
+        "withdrawMinFee": "1",
+        "isWithdrawEnabled": true,
+        "isDepositEnabled": true,
+        "confirms": 60,
+        "preConfirms": 15,
+        "contractAddress": "0x55d398326f99059ff775485246999027b3197955",
+        "withdrawPrecision": 8,
+        "maxWithdraw": null,
+        "maxDeposit": null,
+        "needTag": false,
+        "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+        "memoRegex": ""
+      },
+      {
+        "chainName": "ERC20",
+        "chainId": "eth",
+        "withdrawalMinSize": "30",
+        "withdrawMinSize": "30",
+        "depositMinSize": "1",
+        "withdrawFeeRate": "0.002",
+        "withdrawMaxFee": "36",
+        "withdrawalMinFee": "5.5",
+        "withdrawMinFee": "5.5",
+        "isWithdrawEnabled": true,
+        "isDepositEnabled": true,
+        "confirms": 64,
+        "preConfirms": 12,
+        "contractAddress": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+        "withdrawPrecision": 6,
+        "maxWithdraw": null,
+        "maxDeposit": null,
+        "needTag": false,
+        "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+        "memoRegex": ""
+      },
+      {
+        "chainName": "TRC20",
+        "chainId": "trx",
+        "withdrawalMinSize": "4",
+        "withdrawMinSize": "4",
+        "depositMinSize": "1",
+        "withdrawFeeRate": "0",
+        "withdrawalMinFee": "1.99",
+        "withdrawMinFee": "1.99",
+        "isWithdrawEnabled": true,
+        "isDepositEnabled": true,
+        "confirms": 3,
+        "preConfirms": 3,
+        "contractAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "withdrawPrecision": 6,
+        "maxWithdraw": null,
+        "maxDeposit": null,
+        "needTag": false,
+        "addressRegex": "^T[1-9A-HJ-NP-Za-km-z]{33}$",
+        "memoRegex": ""
+      }
+    ]
+  },
+  "gate": {
+    "url": "https://api.gateio.ws/api/v4/wallet/currency_chains?currency=USDT",
+    "chains": [
+      {
+        "chain": "ETH",
+        "name_cn": "Ethereum（ERC20）",
+        "name_en": "Ethereum(ERC20)",
+        "is_disabled": 0,
+        "is_deposit_disabled": 0,
+        "is_withdraw_disabled": 0,
+        "contract_address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+        "decimal": "6",
+        "is_tag": 0,
+        "withdraw_amount_min": "1"
+      },
+      {
+        "chain": "BSC",
+        "name_cn": "BNB Smart Chain（BEP20）",
+        "name_en": "BNB Smart Chain(BEP20)",
+        "is_disabled": 0,
+        "is_deposit_disabled": 0,
+        "is_withdraw_disabled": 0,
+        "contract_address": "0x55d398326f99059fF775485246999027B3197955",
+        "decimal": "8",
+        "is_tag": 0,
+        "withdraw_amount_min": "1"
+      },
+      {
+        "chain": "TON",
+        "name_cn": "The Open Network (TON memo)",
+        "name_en": "The Open Network (TON memo)",
+        "is_disabled": 0,
+        "is_deposit_disabled": 0,
+        "is_withdraw_disabled": 1,
+        "contract_address": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+        "decimal": "6",
+        "is_tag": 1,
+        "withdraw_amount_min": "1"
+      },
+      {
+        "chain": "TRX",
+        "name_cn": "Tron（TRC20）",
+        "name_en": "Tron(TRC20)",
+        "is_disabled": 0,
+        "is_deposit_disabled": 0,
+        "is_withdraw_disabled": 0,
+        "contract_address": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "decimal": "6",
+        "is_tag": 0,
+        "withdraw_amount_min": "10"
+      }
+    ]
+  },
+  "bitget": {
+    "url": "https://api.bitget.com/api/v2/spot/public/coins?coin=USDT",
+    "chains": [
+      {
+        "chain": "ERC20",
+        "needTag": "false",
+        "withdrawable": "true",
+        "rechargeable": "true",
+        "withdrawFee": "0.8",
+        "extraWithdrawFee": "0",
+        "depositConfirm": "12",
+        "withdrawConfirm": "96",
+        "minDepositAmount": "0.5",
+        "minWithdrawAmount": "5",
+        "browserUrl": "https://etherscan.io/tx/",
+        "contractAddress": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+        "withdrawStep": "0",
+        "withdrawMinScale": "6",
+        "congestion": "normal"
+      },
+      {
+        "chain": "TRC20",
+        "needTag": "false",
+        "withdrawable": "true",
+        "rechargeable": "true",
+        "withdrawFee": "1.5",
+        "extraWithdrawFee": "0",
+        "depositConfirm": "3",
+        "withdrawConfirm": "3",
+        "minDepositAmount": "0.01",
+        "minWithdrawAmount": "5",
+        "browserUrl": "https://tronscan.org/#/transaction/",
+        "contractAddress": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "withdrawStep": "0",
+        "withdrawMinScale": "6",
+        "congestion": "normal"
+      },
+      {
+        "chain": "BEP20",
+        "needTag": "false",
+        "withdrawable": "true",
+        "rechargeable": "true",
+        "withdrawFee": "0.01",
+        "extraWithdrawFee": "0",
+        "depositConfirm": "15",
+        "withdrawConfirm": "60",
+        "minDepositAmount": "0.01",
+        "minWithdrawAmount": "5",
+        "browserUrl": "https://bscscan.com/tx/",
+        "contractAddress": "0x55d398326f99059ff775485246999027b3197955",
+        "withdrawStep": "0",
+        "withdrawMinScale": "8",
+        "congestion": "normal"
+      },
+      {
+        "chain": "TON",
+        "needTag": "false",
+        "withdrawable": "true",
+        "rechargeable": "true",
+        "withdrawFee": "0.15",
+        "extraWithdrawFee": "0",
+        "depositConfirm": "10",
+        "withdrawConfirm": "10",
+        "minDepositAmount": "0.01",
+        "minWithdrawAmount": "5",
+        "browserUrl": "https://tonviewer.com/transaction/",
+        "contractAddress": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+        "withdrawStep": "0",
+        "withdrawMinScale": "6",
+        "congestion": "normal"
+      }
+    ]
+  },
+  "whitebit": {
+    "urls": ["https://whitebit.com/api/v4/public/assets", "https://whitebit.com/api/v4/public/fee"],
+    "assets": {
+      "USDT": {
+        "name": "Tether US",
+        "unified_cryptoasset_id": 825,
+        "can_withdraw": true,
+        "can_deposit": true,
+        "min_withdraw": "10",
+        "max_withdraw": "0",
+        "maker_fee": "0.1",
+        "taker_fee": "0.1",
+        "min_deposit": "0.01",
+        "max_deposit": "0",
+        "networks": {
+          "deposits": [
+            "DOTASSETHUB",
+            "OPTIMISM",
+            "BEP20",
+            "POLYGON",
+            "ARBITRUM",
+            "SOL",
+            "CCHAIN",
+            "NEAR",
+            "TON",
+            "PLASMA",
+            "TRC20",
+            "ERC20"
+          ],
+          "withdraws": [
+            "DOTASSETHUB",
+            "OPTIMISM",
+            "BEP20",
+            "POLYGON",
+            "ARBITRUM",
+            "SOL",
+            "CCHAIN",
+            "NEAR",
+            "TON",
+            "PLASMA",
+            "TRC20",
+            "ERC20"
+          ],
+          "default": "ERC20"
+        },
+        "confirmations": {
+          "ARBITRUM": 1075,
+          "BEP20": 40,
+          "CCHAIN": 32,
+          "DOTASSETHUB": 30,
+          "ERC20": 64,
+          "NEAR": 52,
+          "OPTIMISM": 100,
+          "PLASMA": 20,
+          "POLYGON": 300,
+          "SOL": 66,
+          "TON": 1,
+          "TRC20": 20
+        },
+        "confirmations_for_trading": {
+          "ARBITRUM": 100,
+          "BEP20": 15,
+          "CCHAIN": 12,
+          "DOTASSETHUB": 15,
+          "ERC20": 6,
+          "NEAR": 6,
+          "OPTIMISM": 30,
+          "PLASMA": 10,
+          "POLYGON": 100,
+          "SOL": 31,
+          "TON": 1,
+          "TRC20": 3
+        },
+        "limits": {
+          "deposit": {
+            "ARBITRUM": {
+              "min": "0.01"
+            },
+            "BEP20": {
+              "min": "0.01"
+            },
+            "CCHAIN": {
+              "min": "0.01"
+            },
+            "DOTASSETHUB": {
+              "min": "0.01"
+            },
+            "ERC20": {
+              "min": "0.01"
+            },
+            "NEAR": {
+              "min": "0.01"
+            },
+            "OPTIMISM": {
+              "min": "0.01"
+            },
+            "PLASMA": {
+              "min": "0.01"
+            },
+            "POLYGON": {
+              "min": "0.01"
+            },
+            "SOL": {
+              "min": "0.01"
+            },
+            "TON": {
+              "min": "0.01"
+            },
+            "TRC20": {
+              "min": "0.01"
+            }
+          },
+          "withdraw": {
+            "ARBITRUM": {
+              "min": "10"
+            },
+            "BEP20": {
+              "min": "10"
+            },
+            "CCHAIN": {
+              "min": "10"
+            },
+            "DOTASSETHUB": {
+              "min": "10"
+            },
+            "ERC20": {
+              "min": "10"
+            },
+            "NEAR": {
+              "min": "10"
+            },
+            "OPTIMISM": {
+              "min": "10"
+            },
+            "PLASMA": {
+              "min": "10"
+            },
+            "POLYGON": {
+              "min": "10"
+            },
+            "SOL": {
+              "min": "10"
+            },
+            "TON": {
+              "min": "10"
+            },
+            "TRC20": {
+              "min": "10"
+            }
+          }
+        },
+        "currency_precision": 6,
+        "is_memo": false,
+        "memo": {
+          "deposit": false,
+          "withdraw": false
+        }
+      }
+    },
+    "fee": {
+      "USDT (BEP20)": {
+        "is_depositable": true,
+        "is_withdrawal": true,
+        "is_api_withdrawal": true,
+        "is_api_depositable": true,
+        "ticker": "USDT",
+        "name": "Tether US",
+        "providers": [],
+        "withdraw": {
+          "max_amount": "0",
+          "min_amount": "10",
+          "fixed": "1",
+          "flex": null
+        },
+        "deposit": {
+          "max_amount": "0",
+          "min_amount": "0.01",
+          "fixed": null,
+          "flex": null
+        }
+      },
+      "USDT (ERC20)": {
+        "is_depositable": true,
+        "is_withdrawal": true,
+        "is_api_withdrawal": true,
+        "is_api_depositable": true,
+        "ticker": "USDT",
+        "name": "Tether US",
+        "providers": [],
+        "withdraw": {
+          "max_amount": "0",
+          "min_amount": "10",
+          "fixed": "0.8",
+          "flex": null
+        },
+        "deposit": {
+          "max_amount": "0",
+          "min_amount": "0.01",
+          "fixed": null,
+          "flex": null
+        }
+      },
+      "USDT (TON)": {
+        "is_depositable": true,
+        "is_withdrawal": true,
+        "is_api_withdrawal": true,
+        "is_api_depositable": true,
+        "ticker": "USDT",
+        "name": "Tether US",
+        "providers": [],
+        "withdraw": {
+          "max_amount": "0",
+          "min_amount": "10",
+          "fixed": "0.5",
+          "flex": null
+        },
+        "deposit": {
+          "max_amount": "0",
+          "min_amount": "0.01",
+          "fixed": null,
+          "flex": null
+        }
+      },
+      "USDT (TRC20)": {
+        "is_depositable": true,
+        "is_withdrawal": true,
+        "is_api_withdrawal": true,
+        "is_api_depositable": true,
+        "ticker": "USDT",
+        "name": "Tether US",
+        "providers": [],
+        "withdraw": {
+          "max_amount": "0",
+          "min_amount": "10",
+          "fixed": "1",
+          "flex": null
+        },
+        "deposit": {
+          "max_amount": "0",
+          "min_amount": "0.01",
+          "fixed": null,
+          "flex": null
+        }
+      }
+    }
+  }
+}

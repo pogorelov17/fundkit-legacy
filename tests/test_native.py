@@ -18,11 +18,15 @@ from pathlib import Path
 from tests.native_support import (
     BINANCE_BSC,
     BINANCE_BSC_OLD,
+    BINANCE_EXPLORERS,
+    BINANCE_IDS,
     BINANCE_TON,
     BINANCE_TON_MEMO,
     BINANCE_TRX,
     BYBIT_BSC,
     USDT_BSC,
+    USDT_ETH,
+    USDT_TON,
     USDT_TRX,
     T3Host,
     binance_fixtures,
@@ -370,12 +374,26 @@ class AddressTests(NativeTestCase):
         self.assertEqual(set((self.home / ".local/state/fundkit/qr").iterdir()), qr_files_before)
 
     def test_unsupported_venue_is_reported_without_reads(self):
-        body, is_error, _ = self.t3().tool_full(
-            "fundkit_deposit_address", {"exchange": "okx", "network": "BSC"}
+        # All eight venues have a native adapter; an exchange outside them is refused before
+        # credentials or a read, and so is WhiteBIT without the operator's local evidence file.
+        host = self.t3()
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "hyperliquid", "network": "BSC"}
         )
         self.assertTrue(is_error)
-        self.assertEqual(body["error"], "VENUE_NOT_NATIVE")
+        self.assertEqual(body["error"], "UNKNOWN_EXCHANGE")
+        body, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "whitebit", "network": "BSC"}
+        )
+        self.assertTrue(is_error)
+        self.assertEqual(body["error"], "OPERATOR_EVIDENCE_MISSING")
+        self.assertIsNone(body["address"])
+        for request in ({"from": "whitebit", "to": "binance"}, {"from": "binance", "to": "whitebit"}):
+            body, _, _ = host.tool_full("fundkit_transfer_prepare", {**request, "amount": "25"})
+            self.assertEqual((body["status"], body["dispatch"]), ("hold", "none"))
+            self.assertEqual([r["code"] for r in body["reasons"]], ["OPERATOR_EVIDENCE_MISSING"])
         self.assertEqual(self.doppler.requests, [])
+        self.assertEqual(self.daemon_pids(), [])
 
 
 # =========================================================================== transfers
@@ -629,6 +647,7 @@ BYBIT_TRX = {
     "minAccuracy": "4",
     "withdrawFee": "1",
     "withdrawPercentageFee": "0",
+    "withdrawMax": "-1",
 }
 
 
@@ -1372,3 +1391,397 @@ class DepositMinimumPolicyTests(MinimumTestCase):
             with self.subTest(name=name):
                 self.assertEqual(tools[name]["inputSchema"]["properties"]["coin"]["enum"], ["USDT"])
                 self.assertNotIn("USDC", tools[name]["description"])
+
+
+# =========================================================================== Binance address space
+# Binance documents the response `coin` of GET /sapi/v1/capital/deposit/address/list as the address
+# space, not the asset: "coin here means network address space, ETH for all EVM-like network". Its
+# sentence on GET /sapi/v1/capital/deposit/address ("coin refers to the parent network address
+# format that the address is using") describes that endpoint's `coin` query parameter; the
+# single-address response `coin` has no documented meaning and is not compared. The live
+# Bybit -> Binance prepare held WRONG_COIN with these values on the four chains.
+BINANCE_SPACES = {"TRC20": "TRX", "BEP20": "ETH", "ERC20": "ETH", "TON": "TONMAIN"}
+# One EVM address serves BSC and Ethereum (a shared deposit address); TON carries a memo.
+BINANCE_RECIPIENTS = {
+    "TRC20": (BINANCE_TRX, ""),
+    "BEP20": (BINANCE_BSC, ""),
+    "ERC20": (BINANCE_BSC, ""),
+    "TON": (BINANCE_TON, BINANCE_TON_MEMO),
+}
+BYBIT_ETH = {
+    **BYBIT_TRX,
+    "chain": "ETH",
+    "chainType": "ERC20",
+    "contractAddress": USDT_ETH.lower(),
+    "withdrawFee": "4",
+}
+BYBIT_TON = {
+    **BYBIT_TRX,
+    "chain": "TON",
+    "chainType": "TON",
+    "contractAddress": USDT_TON,
+    "withdrawFee": "0.3",
+}
+
+
+def binance_address_space_fixtures(space: dict | None = None, **overrides_by_code) -> dict:
+    """Binance with a default address on all four chains, its raw `coin` as Binance documents it."""
+    fixtures = binance_fixtures()
+    for code, (address, tag) in BINANCE_RECIPIENTS.items():
+        spaces = BINANCE_SPACES if space is None else space
+        set_binance_address(
+            fixtures, code, address, tag, space=spaces[code], **overrides_by_code.get(code, {})
+        )
+    return fixtures
+
+
+def binance_network_row(fixtures: dict, venue_id: str) -> dict:
+    return next(row for row in fixtures[fee_key()]["info"]["networkList"] if row["network"] == venue_id)
+
+
+class BinanceAddressSpaceTests(MinimumTestCase):
+    """Bybit -> Binance and Binance's address on the four chains, with Binance's documented raw rows."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fixtures["bybit"] = bybit_fixtures(
+            withdraw_fee="0.15", extra_chains=[BYBIT_TRX, BYBIT_ETH, BYBIT_TON]
+        )
+        self.fixtures["binance"] = binance_address_space_fixtures()
+        self.write_fixtures()
+
+    def to_binance(self, host: T3Host, code: str) -> dict:
+        return self.prepare(host, {"from": "Bybit", "to": "Binance", "amount": "10", "network": code})
+
+    def assert_planned_on_every_chain(self, host: T3Host) -> None:
+        for code, (address, tag) in BINANCE_RECIPIENTS.items():
+            with self.subTest(code=code):
+                body = self.to_binance(host, code)
+                self.assertEqual(body["status"], "ready", body)
+                plan = body["plan"]
+                self.assertEqual(plan["recipient"], address)
+                self.assertEqual(plan["memo"], tag or "none")
+                venue_id = {"TRC20": "TRX", "BEP20": "BSC", "ERC20": "ETH", "TON": "TON"}[code]
+                self.assertTrue(plan["network"].endswith(f"Binance {venue_id}"), plan["network"])
+                stored = self.stored_plan(body["planId"])
+                self.assertEqual(stored["network"]["code"], code)
+                self.assertEqual(stored["args"]["address"], address)
+                self.assertEqual(stored["args"].get("tag"), tag or None)
+                self.assertEqual(stored["args"]["network"], code)
+
+    def test_documented_address_space_rows_are_planned_on_all_four_chains(self):
+        self.start_session()
+        host = self.t3()
+        self.assert_planned_on_every_chain(host)
+        self.assertEqual((host.cards, self.dispatches()), ([], []), "prepare writes nothing")
+
+    def test_documented_address_space_rows_give_the_verified_address_on_all_four_chains(self):
+        self.start_session()
+        host = self.t3()
+        for code, (address, tag) in BINANCE_RECIPIENTS.items():
+            with self.subTest(code=code):
+                body, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": "Binance", "network": code}
+                )
+                self.assertFalse(is_error, body)
+                self.assertEqual((body["status"], body["address"]), ("verified", address))
+                self.assertEqual((body["memo"]["required"], body["memo"]["value"]), (bool(tag), tag or None))
+                self.assertEqual(decode_qr(Path(body["qr"]["path"])), address.encode())
+        self.assertEqual((host.cards, self.dispatches()), ([], []))
+
+    def test_rows_that_name_usdt_are_still_planned(self):
+        self.start_session()
+        host = self.t3()
+        self.fixtures["binance"] = binance_address_space_fixtures(space=dict.fromkeys(BINANCE_SPACES, "USDT"))
+        self.write_fixtures()
+        self.assert_planned_on_every_chain(host)
+
+    def test_every_other_recipient_check_still_holds_on_address_space_rows(self):
+        self.start_session()
+        host = self.t3()
+        other_default = {"coin": "ETH", "address": BYBIT_BSC, "tag": "", "isDefault": 1}
+        cases = [
+            # The venue names another asset where its field means the asset.
+            ("BEP20", "BAD_RESPONSE", lambda f: f[fee_key()]["info"].update(coin="USDC")),
+            ("BEP20", "BAD_RESPONSE", lambda f: binance_network_row(f, "BSC").update(coin="USDC")),
+            ("TRC20", "BAD_RESPONSE", lambda f: binance_network_row(f, "TRX").update(coin="TRX")),
+            (
+                "BEP20",
+                "WRONG_COIN",
+                lambda f: set_binance_address(
+                    f, "BEP20", BINANCE_BSC, "", space="ETH", gated_currency="USDC"
+                ),
+            ),
+            # Ambiguous or missing default rows, and reads that conflict.
+            (
+                "BEP20",
+                "AMBIGUOUS_ROWS",
+                lambda f: set_binance_address(
+                    f, "BEP20", BINANCE_BSC, "", space="ETH", extra_rows=[other_default]
+                ),
+            ),
+            (
+                "ERC20",
+                "AMBIGUOUS_ROWS",
+                lambda f: set_binance_address(
+                    f, "ERC20", BINANCE_BSC, "", space="ETH", extra_rows=[other_default]
+                ),
+            ),
+            (
+                "TRC20",
+                "NO_ROW",
+                lambda f: set_binance_address(f, "TRC20", BINANCE_TRX, "", space="TRX", row={"isDefault": 0}),
+            ),
+            (
+                "BEP20",
+                "READS_DISAGREE",
+                lambda f: set_binance_address(
+                    f, "BEP20", BINANCE_BSC, "", space="ETH", row={"address": BYBIT_BSC}
+                ),
+            ),
+            # Exact chain: a shared EVM address is still bound to the chain the venue answered for.
+            (
+                "BEP20",
+                "WRONG_CHAIN",
+                lambda f: set_binance_address(
+                    f, "BEP20", BINANCE_BSC, "", space="ETH", gated_network="ERC20"
+                ),
+            ),
+            (
+                "ERC20",
+                "WRONG_CHAIN",
+                lambda f: set_binance_address(
+                    f, "ERC20", BINANCE_BSC, "", space="ETH", gated_network="BEP20"
+                ),
+            ),
+            (
+                "BEP20",
+                "CONTRACT_MISMATCH",
+                lambda f: binance_network_row(f, "BSC").update(contractAddress=USDT_ETH),
+            ),
+            # Deposits closed on the chain.
+            (
+                "BEP20",
+                "DEPOSIT_DISABLED",
+                lambda f: binance_network_row(f, "BSC").update(depositEnable=False),
+            ),
+            ("TON", "DEPOSIT_DISABLED", lambda f: binance_network_row(f, "TON").update(depositEnable=False)),
+            # The memo: missing, or not the one the other read gave.
+            (
+                "TON",
+                "MEMO_FIELD_MISSING",
+                lambda f: set_binance_address(
+                    f, "TON", BINANCE_TON, BINANCE_TON_MEMO, space="TONMAIN", row_tag=None
+                ),
+            ),
+            (
+                "TON",
+                "READS_DISAGREE",
+                lambda f: set_binance_address(
+                    f, "TON", BINANCE_TON, BINANCE_TON_MEMO, space="TONMAIN", row_tag=""
+                ),
+            ),
+            (
+                "BEP20",
+                "MEMO_FIELD_MISSING",
+                lambda f: set_binance_address(f, "BEP20", BINANCE_BSC, None, space="ETH"),
+            ),
+            (
+                "BEP20",
+                "ADDRESS_IS_CONTRACT",
+                lambda f: set_binance_address(f, "BEP20", USDT_BSC, "", space="ETH"),
+            ),
+        ]
+        for code, expected, mutate in cases:
+            with self.subTest(code=code, expected=expected):
+                self.fixtures["binance"] = binance_address_space_fixtures()
+                mutate(self.fixtures["binance"])
+                self.write_fixtures()
+                body = self.to_binance(host, code)
+                self.assertEqual(self.hold_codes(body), [expected], body)
+                address, is_error, _ = host.tool_full(
+                    "fundkit_deposit_address", {"exchange": "Binance", "network": code}
+                )
+                self.assertTrue(is_error, address)
+                self.assertEqual(
+                    (address["error"], address["address"], address["qr"]), (expected, None, None)
+                )
+        self.assertEqual(self.plan_files(), [])
+        self.assertEqual((host.cards, self.dispatches()), ([], []))
+
+    # ----------------------------------------------------------- EVM list address space
+
+    def assert_both_address_reads_hold(self, host: T3Host, code: str, expected: str) -> dict:
+        body = self.to_binance(host, code)
+        self.assertEqual(body["status"], "hold", body)
+        self.assertEqual(self.hold_codes(body), [expected], body)
+        address, is_error, _ = host.tool_full(
+            "fundkit_deposit_address", {"exchange": "Binance", "network": code}
+        )
+        self.assertTrue(is_error, address)
+        self.assertEqual((address["error"], address["address"], address["qr"]), (expected, None, None))
+        return body
+
+    def test_evm_list_rows_in_the_documented_space_or_naming_usdt_are_planned(self):
+        """BSC and Ethereum list rows saying ETH (documented) or USDT, or no `coin` (as before), pass.
+
+        The single-address response `coin` is undocumented, so it is neither compared with the list
+        nor with USDT: any value there is accepted, as on the base revision.
+        """
+        self.start_session()
+        host = self.t3()
+        for code in ("BEP20", "ERC20"):
+            for space, gated_space in [("ETH", "ETH"), ("ETH", "USDT"), ("USDT", "ETH"), (None, "BSC")]:
+                with self.subTest(code=code, space=space, gated_space=gated_space):
+                    self.fixtures["binance"] = binance_address_space_fixtures()
+                    set_binance_address(
+                        self.fixtures["binance"], code, BINANCE_BSC, "", space=space, gated_space=gated_space
+                    )
+                    self.write_fixtures()
+                    body = self.to_binance(host, code)
+                    self.assertEqual(
+                        (body["status"], body["plan"]["recipient"]), ("ready", BINANCE_BSC), body
+                    )
+        self.assertEqual((host.cards, self.dispatches()), ([], []))
+
+    def test_evm_list_rows_outside_the_documented_address_space_hold(self):
+        """A BSC or Ethereum list row in another address space (TRX, TONMAIN) or an unknown one holds."""
+        self.start_session()
+        host = self.t3()
+        for code in ("BEP20", "ERC20"):
+            for space in ("TRX", "TONMAIN", "BNB", "BSC", "eth", ""):
+                with self.subTest(code=code, space=space):
+                    self.fixtures["binance"] = binance_address_space_fixtures()
+                    set_binance_address(
+                        self.fixtures["binance"], code, BINANCE_BSC, "", space=space, gated_space="ETH"
+                    )
+                    self.write_fixtures()
+                    body = self.assert_both_address_reads_hold(host, code, "WRONG_CHAIN")
+                    self.assertIn(f"address space {json.dumps(space)}", body["reasons"][0]["detail"])
+        self.assertEqual(self.plan_files(), [])
+        self.assertEqual((host.cards, self.dispatches()), ([], []))
+
+    # ------------------------------------------------------- explorer origin vs networkList
+
+    def test_both_address_requests_are_scoped_to_usdt_and_the_requested_network(self):
+        self.start_session()
+        host = self.t3()
+        self.assert_planned_on_every_chain(host)
+        calls = [event["args"] for event in self.events("call") if event["args"].get("exchange") == "binance"]
+        for code, venue_id in BINANCE_IDS.items():
+            with self.subTest(code=code):
+                gated = [c for c in calls if c.get("method") == "fetchDepositAddress"]
+                listed = [c for c in calls if c.get("method") == "sapiGetCapitalDepositAddressList"]
+                self.assertIn((["USDT"], {"network": code}), [(c["args"], c["params"]) for c in gated])
+                self.assertIn({"coin": "USDT", "network": venue_id}, [c["params"] for c in listed])
+        for call in calls:
+            if call.get("method") == "fetchDepositAddress":
+                self.assertEqual((call["args"], list(call["params"])), (["USDT"], ["network"]), call)
+            if call.get("method") == "sapiGetCapitalDepositAddressList":
+                self.assertEqual(call["params"]["coin"], "USDT", call)
+                self.assertIn(call["params"]["network"], BINANCE_IDS.values(), call)
+
+    def test_explorer_origin_must_name_exactly_the_requested_network(self):
+        """The returned explorer url's origin matches exactly one networkList row: the requested one.
+
+        Here the (fake) unified network always agrees with the request, so only the origin check
+        can hold. Origins are compared exactly as parsed (scheme, host, port); paths are ignored.
+        """
+        self.start_session()
+        host = self.t3()
+        bsc, eth = BINANCE_EXPLORERS["BSC"], BINANCE_EXPLORERS["ETH"]
+
+        def url(code: str, value):
+            return lambda f: set_binance_address(
+                f, code, *BINANCE_RECIPIENTS[code], space=BINANCE_SPACES[code], url=value
+            )
+
+        def shared_origin(reverse: bool):
+            def mutate(f):
+                binance_network_row(f, "ETH").update(contractAddressUrl=bsc[0])
+                if reverse:
+                    f[fee_key()]["info"]["networkList"].reverse()
+
+            return mutate
+
+        def drop_url(f):
+            binance_network_row(f, "BSC").pop("contractAddressUrl")
+
+        cases = [
+            # Another chain's explorer on a shared EVM address (distinct origins): wrong chain.
+            ("BEP20", "WRONG_CHAIN", url("BEP20", f"{eth[1]}{BINANCE_BSC}")),
+            ("ERC20", "WRONG_CHAIN", url("ERC20", f"{bsc[1]}{BINANCE_BSC}")),
+            ("TRC20", "WRONG_CHAIN", url("TRC20", f"{BINANCE_EXPLORERS['TON'][1]}{BINANCE_TRX}")),
+            # Two networks share the origin, in either list order: ambiguous.
+            ("BEP20", "AMBIGUOUS_ROWS", shared_origin(False)),
+            ("BEP20", "AMBIGUOUS_ROWS", shared_origin(True)),
+            (
+                "ERC20",
+                "AMBIGUOUS_ROWS",
+                lambda f: (shared_origin(False)(f), url("ERC20", f"{bsc[1]}{BINANCE_BSC}")(f)),
+            ),
+            (
+                "ERC20",
+                "AMBIGUOUS_ROWS",
+                lambda f: (shared_origin(True)(f), url("ERC20", f"{bsc[1]}{BINANCE_BSC}")(f)),
+            ),
+            # No network has the origin: no evidence for any chain.
+            ("BEP20", "NO_ROW", url("BEP20", f"https://explorer/{BINANCE_BSC}")),
+            ("BEP20", "NO_ROW", url("BEP20", f"http://bscscan.com/address/{BINANCE_BSC}")),
+            ("BEP20", "NO_ROW", url("BEP20", f"https://bscscan.com.example.org/address/{BINANCE_BSC}")),
+            ("BEP20", "NO_ROW", url("BEP20", f"https://www.bscscan.com/address/{BINANCE_BSC}")),
+            ("BEP20", "NO_ROW", drop_url),
+            (
+                "BEP20",
+                "NO_ROW",
+                lambda f: binance_network_row(f, "BSC").update(contractAddressUrl="bscscan.com/token/"),
+            ),
+            # No usable explorer url at all.
+            ("BEP20", "BAD_RESPONSE", url("BEP20", None)),
+            ("BEP20", "BAD_RESPONSE", url("BEP20", "")),
+            ("TON", "BAD_RESPONSE", url("TON", "tonviewer.com/x")),
+            ("TON", "BAD_RESPONSE", url("TON", f"ftp://tonviewer.com/{BINANCE_TON}")),
+        ]
+        for code, expected, mutate in cases:
+            with self.subTest(code=code, expected=expected):
+                self.fixtures["binance"] = binance_address_space_fixtures()
+                mutate(self.fixtures["binance"])
+                self.write_fixtures()
+                self.assert_both_address_reads_hold(host, code, expected)
+        self.assertEqual(self.plan_files(), [])
+        self.assertEqual((host.cards, self.dispatches()), ([], []))
+
+    def test_origin_evidence_ignores_paths_and_other_unusable_rows(self):
+        """Only the origin decides: another path on the same origin, and rows without a usable
+        contractAddressUrl elsewhere in the list, leave the four valid chains planned."""
+        self.start_session()
+        host = self.t3()
+        for code, (address, tag) in BINANCE_RECIPIENTS.items():
+            venue_id = BINANCE_IDS[code]
+            origin = {
+                "BSC": "https://bscscan.com",
+                "TRX": "https://tronscan.org",
+                "ETH": "https://etherscan.io",
+                "TON": "https://tonviewer.com",
+            }[venue_id]
+            with self.subTest(code=code):
+                self.fixtures["binance"] = binance_address_space_fixtures()
+                set_binance_address(
+                    self.fixtures["binance"],
+                    code,
+                    address,
+                    tag,
+                    space=BINANCE_SPACES[code],
+                    url=f"{origin}/x/{address}?a=1",
+                )
+                self.fixtures["binance"][fee_key()]["info"]["networkList"].extend(
+                    [
+                        {"network": "SOL", "contractAddress": "x", "contractAddressUrl": ""},
+                        {"network": "XYZ", "contractAddress": "y"},
+                        {"network": "ABC", "contractAddress": "z", "contractAddressUrl": "not a url"},
+                    ]
+                )
+                self.write_fixtures()
+                body = self.to_binance(host, code)
+                self.assertEqual((body["status"], body["plan"]["recipient"]), ("ready", address), body)
+        self.assertEqual((host.cards, self.dispatches()), ([], []))

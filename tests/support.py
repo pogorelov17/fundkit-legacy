@@ -389,6 +389,34 @@ class SessionTestCase(unittest.TestCase):
         terminal.read_until("Session active")
         return terminal
 
+    def import_evidence(self, venue: str, *, expect: bool | None = True, answer: str | None = None) -> str:
+        """`fundkit evidence import <venue>` on a real terminal, typing the code it shows.
+
+        expect None: whatever the outcome (a test that writes an invalid file on purpose).
+        """
+        self.drain_terminals()
+        terminal = self.terminal("evidence", "import", venue)
+        try:
+            terminal.read_until("type its code ", timeout=20)
+        except AssertionError:
+            terminal.wait(20)
+            if expect:
+                self.fail(f"evidence import offered no code: {terminal.text}")
+            return terminal.text
+        code = terminal.text.split("type its code ", 1)[1][:8]
+        terminal.type((answer if answer is not None else code) + "\r")
+        status = terminal.wait(20)
+        if expect is not None:
+            self.assertEqual(status == 0, expect, terminal.text)
+        return terminal.text
+
+    def drain_terminals(self) -> None:
+        """Read what the terminals printed so far: a session logs every plan to its terminal, and a
+        pseudo-terminal nobody reads fills up and blocks the session (a real terminal is always read)."""
+        for terminal in self.terminals:
+            while terminal._read_available(0):
+                pass
+
     def host(self, **options) -> Host:
         host = Host(self.host_env, **options)
         self.hosts.append(host)
@@ -425,6 +453,10 @@ class SessionTestCase(unittest.TestCase):
         current = json.loads(path.read_text()) if path.exists() else {}
         current[exchange] = uid
         path.write_text(json.dumps(current))
+
+    def set_account_uid_for_key(self, exchange: str, api_key: str, uid: str) -> None:
+        """The account UID the fake key check answers for one API key of `exchange`."""
+        self.set_account_uid(f"{exchange}:{sha256(api_key)}", uid)
 
     def fail_key_check(self, exchange: str) -> None:
         path = self.home / "fake-key-check-errors.json"
@@ -475,7 +507,7 @@ def key_check(exchange: str, alias: str) -> dict:
         "binance": "sapiGetAccountApiRestrictions",
         "bybit": "privateGetV5UserQueryApi",
         "okx": "privateGetAccountConfig",
-        "bitget": "privateSpotGetV2SpotAccountInfo",
+        "bitget": "privateUtaGetV3AccountInfo",
         "mexc": "spotPrivateGetAccount",
         "kucoin": "privateGetUserApiKey",
         "gate": "privateAccountGetDetail",

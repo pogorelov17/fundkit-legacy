@@ -193,9 +193,10 @@ every call, whatever the key could do:
 
 | Local role (alias) | fundkit forwards | Never forwarded |
 |---|---|---|
-| deposit-only (`<ex>-dst`) | `get_safety_status`, `list_accounts`, `get_balance`; `call_read_method` `fetchBalance`, `fetchDepositWithdrawFee`, `fetchAccounts`, `fetchDeposits`, `fetchDepositAddress`, `fetchDepositAddressesByNetwork`; `call_implicit_get` only the venue's documented key-check, network-data and recipient endpoints. Always `dryRun: true`, `maxTransferValue: 10` | `withdraw`, `transfer`, every other method |
+| deposit-only (`<ex>-dst`) | `get_safety_status`, `list_accounts`, `get_balance`; `call_read_method` `fetchBalance`, `fetchDepositWithdrawFee`, `fetchAccounts`, `fetchDeposits`, `fetchDepositAddress`, `fetchDepositAddressesByNetwork`; `call_implicit_get` only the venue's documented key-check, network-data and recipient endpoints; WhiteBIT's public typed reads `usdtAsset` and `usdtFees` (the public lists narrowed to USDT in the profile). Always `dryRun: true`, `maxTransferValue: 10` | `withdraw`, `transfer`, every other method |
 | settlement (`<ex>-settle`) | the same state and network reads, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, Gate's transfer-proof read; `transfer` after approval | `withdraw`, recipient reads |
-| source (`<ex>-src`) | the same state and network reads, `fetchWithdrawals`, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, the Binance and Gate saved-address reads; `withdraw` and `transfer` after approval | recipient reads |
+| source (`<ex>-src`) | the same state and network reads, `fetchWithdrawals`, `fetchTransfers`, `fetchTransfer`, `fetchLedger`, the Binance and Gate saved-address reads; OKX's quota valuation reads (`privateGetAssetBalances`, `privateGetAssetAssetValuation`, `privateGetAccountBalance`) and KuCoin's `privateGetWithdrawalsQuotas`; WhiteBIT's typed reads (`fundkit_typed_read` with exactly `{account, read}`, `read` one of `mainBalance`, `withdrawableBalance`: fixed signed requests, see [withdrawable USDT](recipients.md#withdrawable-usdt), and the public `usdtAsset`, `usdtFees`); `withdraw` and `transfer` after approval | recipient reads; a typed read with any other argument |
+| plan (`<ex>-<planId>`, one per confirmation) | its key check and key info, `get_safety_status`, the source reads prepare ran (account mode, network data, `fetchDepositWithdrawFee`, `fetchBalance`, funds and quotas, Gate's saved address, the venue's typed reads), read again before the card and after the approval; the plan's one `withdraw` with the planned arguments | recipient and provisioning reads, history, transfer proof, any other write |
 | every role | | `get_deposit_address`, `call_write_method`, `call_implicit_write`, the trading tier, any tool or method not listed |
 
 The allowlists are in [`lib/policy.mjs`](../lib/policy.mjs). Arguments must name the profile's
@@ -210,10 +211,31 @@ used for its key rights only.
 - a recipient read (and a provisioning read), and every `withdraw` and `transfer`, runs only
   after a successful key check on this profile in this session, where the venue has a key read
   (`KEY_CHECK_REQUIRED` names the call). A failed key check opens nothing;
-- WhiteBIT has no key read, so its key rights come from the setup record only, and its
-  `withdraw` and `transfer` go to the native form like every other venue's. The route gates
-  still apply: as a source its available amount is not visible through these tools, so an API
-  withdrawal plan from WhiteBIT holds, and the manual sheet in WhiteBIT's UI remains;
+- WhiteBIT has no key read, so its key rights come from the setup record (agent procedures) or the
+  operator's local [evidence file](recipients.md#operator-evidence) (native tools), and its
+  `withdraw` and `transfer` go to the native form like every other venue's. The native route gates
+  still apply: a WhiteBIT-source plan needs the evidence file's key line (its withdrawal right and
+  the account's allowlist setting, one-time enrollment facts) and is `conditional`; its withdrawable USDT is read live by the session's
+  typed reads (`fundkit_typed_read`: two fixed signed WhiteBIT reads, forwarded only on a source
+  profile and its plan profile, signed inside the profile process on the account's own ccxt
+  instance, one signed request per key at a time across the session's profiles;
+  [withdrawable USDT](recipients.md#withdrawable-usdt)). Without the key line it holds, and
+  the manual sheet in WhiteBIT's UI remains. Gate's withdrawal right for the native tools is that
+  file's `key` line too. Every record is bound to one API key by its non-secret fingerprint, which
+  the session daemon computes from the credentials it holds (Gate: also to the user ID Gate's key
+  check shows); a file counts only after the operator imported it into the session from a terminal
+  (`fundkit evidence import`, refused for a host broker), and a change after the import, another or
+  rotated key, or another account ID holds. A plan registers only with both profiles it was read
+  with and their keys' fingerprints; its source key must still have the fingerprint it was prepared
+  with, and so must every destination profile a recheck opens for it (`viaPlan`), reused or started
+  afresh after a reconnection: a rotated or replaced destination key is refused before the profile
+  starts, so nothing is read with it, before the card or while it is open (`CREDENTIALS_CHANGED`,
+  inside `DESTINATION_RECHECK_FAILED`). This does not stop a process that already runs as the
+  operator with a terminal ([operator evidence](recipients.md#import-into-the-session));
+- MEXC's `apiKeyInfo` read (`GET /api/v3/apiKeyInfo`, the key's own permissions) is forwarded on
+  every role and on a plan profile; the session adds the profile's own `accessKey` to it, replacing
+  any the caller sent, so the answer is always about this key. The key never leaves the session
+  unredacted;
 - the Gate and WhiteBIT address reads that may create an address are forwarded only on a session
   started with `--allow-provisioning gate` (or `whitebit`, or both), in addition to the setup
   record's provisioning line.
@@ -413,12 +435,30 @@ reading it before fundkit deletes it ([trust model](#trust-model)).
 
 Transfers on such a host use `fundkit_transfer_prepare` and `fundkit_transfer_confirm`: the
 session starts a single-use source profile for one plan (`dryRun: false`, `maxTransferValue` equal
-to the plan amount), forwards only its key check and one `withdraw` whose arguments hash to the
-registered plan, and journals the dispatch with an exclusive create before forwarding it. Other
+to the plan amount), forwards only its key check and one `withdraw` whose arguments are exactly the
+registered ones, and journals the dispatch with an exclusive create before forwarding it. Other
 money-moving profiles keep the `--writes` rule above. The plan hash is SHA-256 over the canonical
 JSON of the plan id, expiry, route, coin, network, amount, fee, debit, credit, recipient and the
 frozen `withdraw` arguments; a changed amount, network, recipient, fee or argument needs a new
 plan and a new card.
+
+A writer of the plan directory can edit a stored plan and seal its hash again, so the plan file alone
+is never trusted. At prepare the session registers the exact `withdraw` arguments (it checks their
+hash, the plan's own single-use account, USDT and an amount equal to the cap) and the digest of the
+plan's transaction (`lib/plans.mjs` `transactionOf`: every field but the figures recomputed from it,
+so the amount, recipient and memo, network, accounts, wallet, fees, limits, evidence, ids and every
+venue argument). Before the card and again right after the approval the broker rebuilds the call with
+the source venue's own `withdrawArgs` from the fields the card shows, compares it as canonical JSON
+(the amount as an exact decimal) and compares the plan with the session's registration (`plan-get`);
+the session forwards the withdrawal only with the registered arguments and the registered digest. A
+plan resealed to show 4 USDT over a call of 40, a new recipient over the old call, another cap or
+dropped evidence is `PLAN_FIELDS` (changed arguments: `PLAN_ARGS_CHANGED`) and sends nothing. A plan is
+always loaded by the id it is asked for, and the id inside the file must be that id: another plan's
+sealed file copied over it (`FK-A.json` holding `FK-B`) is `PLAN_TAMPERED` on confirm and unknown on
+status, so neither plan's card, registration, journal or result is touched; after the approval the
+reload by the card's id is `PLAN_FIELDS`. The session itself refuses a registration without a
+well-formed digest (`BAD_PLAN`) and a plan withdrawal whose digest is missing or another
+(`PLAN_FIELDS`), whatever the caller.
 
 Operator check after `fundkit install` and a first card (no values are printed):
 
@@ -609,9 +649,9 @@ server once ([install](ccxt-mcp.md#install)); then, per account:
 | Binance (`binance`) | `apiKey`, `secret` | `BINANCE_APIKEY`, `BINANCE_SECRET` | `enableReading: true` |
 | Bybit (`bybit`) | `apiKey`, `secret` | `BYBIT_APIKEY`, `BYBIT_SECRET` | `isMaster: true` (Bybit serves deposit addresses only to main-account keys) |
 | OKX (`okx`) | `apiKey`, `secret`, `password` (API passphrase) | `OKX_APIKEY`, `OKX_SECRET`, `OKX_PASSWORD` | `perm` includes `read_only` |
-| Bitget (`bitget`) | `apiKey`, `secret`, `password` | `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | a successful read (report `authorities`) |
+| Bitget (`bitget`) | `apiKey`, `secret`, `password` | `BITGET_APIKEY`, `BITGET_SECRET`, `BITGET_PASSWORD` | classic account (low-level guide): a successful v2 `spot/account/info` (report `authorities` and `ips`); unified trading account (UTA, the only account the native tools serve): v3 `account/info` `permissions` include `uta_mgt` (report `permType` and `permissions`) |
 | WhiteBIT (`whitebit`) | `apiKey`, `secret` | `WHITEBIT_APIKEY`, `WHITEBIT_SECRET` | no key read exists: say so |
-| MEXC (`mexc`) | `apiKey`, `secret` | `MEXC_APIKEY`, `MEXC_SECRET` | `SPOT_WITHDRAW_READ` among the key's rights (MEXC's deposit-address read needs it); no read shows the rights (`canWithdraw` in `GET /api/v3/account` is an account flag), so the setup record names them |
+| MEXC (`mexc`) | `apiKey`, `secret` | `MEXC_APIKEY`, `MEXC_SECRET` | `SPOT_ACCOUNT_READ` and `SPOT_WITHDRAW_READ` among the key's rights (MEXC's deposit-address read needs `SPOT_WITHDRAW_READ`); `GET /api/v3/apiKeyInfo` for this key shows them (`permissions`, `status` `VALID`); the account flag `canDeposit` in `GET /api/v3/account` must be `true` for a native recipient |
 | KuCoin (`kucoin`) | `apiKey`, `secret`, `password` | `KUCOIN_APIKEY`, `KUCOIN_SECRET`, `KUCOIN_PASSWORD` | `permission` includes `General` |
 | Gate (`gate`) | `apiKey`, `secret` | `GATE_APIKEY`, `GATE_SECRET` | the read has no permission fields: say so |
 | Hyperliquid | none: `walletAddress` only | none | watch-only |
@@ -626,8 +666,8 @@ venue's API key page; confirm them there once and record them in the setup recor
 | Binance | Enable Withdrawals (Binance requires an IP restriction for it); `enableInternalTransfer` or universal transfer only if A moves funds first | `permitsUniversalTransfer: true` |
 | Bybit | `readOnly: 0`, `Wallet: Withdraw` (plus `AccountTransfer` if needed), main account | `readOnly: 0`, `Wallet: AccountTransfer` |
 | OKX | `perm` includes `withdraw` | `perm` includes `trade` (OKX grants transfers with trade) |
-| Bitget | an authority naming withdrawal | an authority naming transfer |
-| MEXC | setup record key rights `SPOT_ACCOUNT_READ`, `SPOT_WITHDRAW_READ`, `SPOT_WITHDRAW_WRITE` | setup record key rights `SPOT_TRANSFER_READ` and `SPOT_TRANSFER_WRITE` |
+| Bitget | classic (low-level guide): an authority naming withdrawal in v2 `authorities`; UTA (native tools): `withdraw` in v3 `permissions` on a `read-and-write` key | classic: an authority naming transfer |
+| MEXC | `SPOT_WITHDRAW_WRITE` in `apiKeyInfo` `permissions` for this key (`status` `VALID`), and the account flag `canWithdraw: true` | `SPOT_TRANSFER_READ` and `SPOT_TRANSFER_WRITE` in `apiKeyInfo` `permissions` (fundkit does not check them; the exchange refuses a transfer without them) |
 | KuCoin | `permission` includes `Withdrawal` | `permission` includes `Transfer`; proof is operator or manual ([transfer proof](exchanges.md#transfer-proof)) |
 | Gate | withdrawal right per the setup record (the key read has no permission fields) | transfer right per the setup record |
 | WhiteBIT | per the setup record (no key read) | per the setup record; proof is operator or manual |
@@ -903,9 +943,9 @@ Expect `version: "0.1.3"`, `ccxtVersion: "4.5.84"`, an empty `configProblems`,
 |---|---|---|
 | reads (any profile) | read; more rights are fine, the role keeps the profile to reads | IP allowlist recommended |
 | Bybit deposit address (Scenario 1) | read, main account; profile with `funds` and `dryRun` ([above](#bybit-deposit-profile)) | main-account key (Bybit's own requirement) |
-| recipient read, any venue (Scenario 1, and B in Scenario 2) | read; profile with `funds` and `dryRun` ([venue profiles](#venue-profiles)) | MEXC: `SPOT_WITHDRAW_READ`; Gate and WhiteBIT: provisioning consent |
+| recipient read, any venue (Scenario 1, and B in Scenario 2) | read; profile with `funds` and `dryRun` ([venue profiles](#venue-profiles)) | MEXC: `SPOT_WITHDRAW_READ` (and `SPOT_ACCOUNT_READ` for `apiKeyInfo`); Gate and WhiteBIT: provisioning consent |
 | internal transfer | read + internal transfer; [money-moving registration](#money-moving-registrations) | IP allowlist recommended |
-| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit |
+| withdrawal (exchange A) | read + withdrawal (+ transfer); [money-moving registration](#money-moving-registrations) | IP allowlist, address whitelist (the human adds B's address with 2FA), exchange-side withdrawal limit. Native tools: Bitget UTA `withdraw` in v3 `account/info` `permissions` (`read-and-write`), MEXC `SPOT_WITHDRAW_WRITE` in `apiKeyInfo` (status `VALID`), Gate and WhiteBIT `key.withdraw: true` in the operator's evidence file |
 | Hyperliquid | no key needed | public address only |
 
 Also: `maxTransferValue` and `maxDailyValue` in the profile, `implicitWrites` off, `confirm`

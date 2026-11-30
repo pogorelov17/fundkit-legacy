@@ -65,6 +65,13 @@ minimum for this network. Fundkit recommends depositing at least 1 USDT.`
    idempotency, the address-only QR (independent of any amount), and reconciliation against the
    expected `C`.
 
+**KuCoin with its deposit fee unknown** (a source-debit plan, the only one planned there): `C` is
+unknown, so the rule applies to the deposit amount that reaches KuCoin's address before its fee,
+the amount KuCoin's `depositMinSize` ("Minimum deposit amount") names: its lower bound must be
+positive and reach a published minimum, and its upper bound must stay within `maxDeposit`. No
+credit bound is assumed and the credit is never shown as 0
+([KuCoin](recipients.md#kucoin)).
+
 Binance `depositDust` is compared only with the plan's own `C_min`. It is bound into the plan
 (a change makes the plan stale) and is never shown as the minimum.
 
@@ -76,7 +83,7 @@ Per venue, "publishes no applicable minimum" means:
 | Bybit       | `chains[].depositMin`                                                                | the field is absent from the chain row                                                                                   |
 | OKX         | `minDep` on the raw currency row                                                     | the field is absent                                                                                                      |
 | Bitget      | `minDepositAmount`                                                                   | the field is absent                                                                                                      |
-| WhiteBIT    | `required.minAmount` on the address object                                           | the field is absent                                                                                                      |
+| WhiteBIT    | every published one, equal: `limits.deposit.<net>.min` (or `min_deposit`), `deposit.min_amount`, `required.minAmount`; it binds the credit, and the public ones also bind the incoming deposit (a separate per-deposit maximum binds the largest incoming deposit) | none of them is published                                                                                                |
 | KuCoin      | `depositMinSize`                                                                     | the field is `null` or absent (KuCoin's schema uses `null` for unset)                                                    |
 | MEXC        | none in the API (`depositTips` is free text)                                         | always                                                                                                                   |
 | Gate        | top-level `min_deposit_amount`, only on a single-chain response for the chosen chain | multi-chain or other-chain response; `C_min` below a currency-level value on a multi-chain response is contrary evidence |
@@ -87,7 +94,7 @@ Per venue, "publishes no applicable minimum" means:
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy (this rule)                  | all eight destinations                                                                                                                   |
 | Chains                              | TRC20, BEP20, ERC20, TON, at the reference contracts in [SKILL.md, Chains](../SKILL.md#chains)                                           |
-| Native tools (address, transfer)    | Binance, Bybit; the other six return `VENUE_NOT_NATIVE`                                                                                  |
+| Native tools (address, transfer)    | all eight ([by venue](recipients.md#native-tools-by-venue)); WhiteBIT `conditional` on the operator's evidence file, `min` reconciled from its public limits and `required.minAmount` (credit), public limits also on the incoming deposit |
 | Documented eight-venue flows        | the agent applies this rule ([SKILL.md](../SKILL.md#destination-deposit-minimum)); wallet top-ups from any compatible wallet (Scenario 1) |
 | Any other coin (USDC, DAI, …)       | refused with `UNSUPPORTED_COIN` before any session or read, at every entry point                                                         |
 

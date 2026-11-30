@@ -74,7 +74,35 @@ no address: report its `message` as the exact reason.
 Binance`: call `fundkit_transfer_prepare {"from":"bybit","to":"binance","amount":"300"}`
 (pass `network` only if the user named one). USDT only: for any other coin (for example USDC)
 say fundkit does not support it and do not prepare a USDT transfer in its place; the error
-`UNSUPPORTED_COIN` means nothing was read or sent. Then:
+`UNSUPPORTED_COIN` means nothing was read or sent.
+
+**What the amount means (`amountType`).** Without it (or `"withdraw"`), `amount` is the
+withdrawal's own amount argument, as before; the debit and credit follow from the fees
+([2.3](#23-debit-withdraw-amount-and-credit)). Pass `"debit"` only when the user said how much
+may leave the source, fees included ("send at most 300 from Bybit", "spend 300"): fundkit takes
+the largest step-aligned withdrawal whose largest debit stays within it (the amount less the fee
+when the fee is on top or unconfirmed, the amount itself when the fee is included). Pass
+`"credit"` only when the user said how much must arrive ("so that 300 arrive on Binance"):
+fundkit takes the smallest withdrawal whose credit reaches it in every fee scenario (solved
+exactly from the destination fee on the incoming deposit, also when its rate is high). The plan,
+the card and the status show B's deposit fee (known zero, fixed, or a rate on the deposit, as a
+range when A's fee treatment is unconfirmed) and the credit range from the plan's sealed
+calculation; show both as given. Never pick a meaning the user did not state, and never
+reinterpret a plain amount yourself. Omit `amountType` for the default: `null`, a list or another
+name holds `AMOUNT_TYPE_INVALID`, and an argument the tool does not list (`amount_type`) or of
+another type (`amount` as a number) holds `ARGS_INVALID`, both before any read.
+
+**Into KuCoin** (its reads show no deposit fee: no `depositFeeRate`): only a `"debit"` request is
+planned. The plan has the verified address, network, the source's fee and the debit; KuCoin's
+deposit fee and the credit are **unknown** (`credit: "unknown (KuCoin deposit fee unknown)"`, never
+a number and never 0), and KuCoin's published minimum and cap bind the deposit amount that reaches
+its address (`onChain`), as they do when KuCoin's rate is known. A withdrawal amount or a target credit into KuCoin holds
+`DEPOSIT_FEE_UNKNOWN`; when the user's words did not say whether their amount is what leaves the
+source, you may ask that once (do not ask for a fee or any other value). The result's
+`depositFeeNotice` must be in the plan message before the card, in the user's language: in
+Russian exactly "Комиссия KuCoin неизвестна. Сумма зачисления не подтверждена." with the debit,
+the source fee and the route it gives (`depositFeeNotice.ru`), in English `depositFeeNotice.en`.
+Never state an expected credit for such a plan. Then:
 
 - `status: "hold"`: nothing was sent and nothing needs confirming. Tell the user each
   `reasons[].detail` plainly. Do not ask them to look up a value, open a deposit page or change
@@ -93,14 +121,18 @@ say fundkit does not support it and do not prepare a USDT transfer in its place;
   approves or declines on the card. Do not ask for a typed approval in the chat, and never
   answer the card yourself.
 - The confirm result's `status` is final for that plan: `sent` (report `withdrawalId`; the
-  credit still has to arrive), `not-sent` or `rejected` (nothing was sent: say so; reason
+  credit still has to arrive; `credit.status` is `estimated` or `unknown`, `confirmed: false`:
+  never report a credit as received until the destination's deposit record shows it, and for an
+  `unknown` credit plan nothing further from an estimate), `not-sent` or `rejected` (nothing was sent: say so; reason
   `DESTINATION_RECHECK_FAILED` means the destination changed since the plan, so prepare again
   only if the user still wants the transfer), `unknown`
   (do not retry; this plan can never be sent again; reconcile read-only). A plan is sent at
   most once: a repeated confirm, a restart or a timeout never sends again. Anything after the
   credit (for example moving it to another wallet) is a separate request that this
   confirmation did not authorize: say so if relevant and do not do it silently.
-- Changed amount, network or recipient: prepare again; the old plan is not reused.
+- Changed amount, amount meaning, network or recipient: prepare again; the old plan is not reused.
+  A KuCoin fee that became known (or a new minimum or cap) after the plan sends nothing
+  (`DESTINATION_RECHECK_FAILED`); a new plan then shows the known fee and credit.
 
 ### Credentials: one choice, then private cards
 
@@ -154,8 +186,27 @@ Without a private secret card tool, do not ask the question: say plainly that th
 cannot take credentials privately in chat (`choiceStep.hostWithoutCard`); where the operator
 has a terminal on that machine, `fundkit session` there is the alternative. If the user already
 has configured `ccxt-mcp` profiles (Step 0 finds them), use those and never push Doppler or
-manual entry on them. Venues other than Binance and Bybit return `VENUE_NOT_NATIVE` for the
-native tools: use the manual flows below only if the user asks for them.
+manual entry on them. The native tools serve all eight venues as source and destination
+([native tools by venue](references/recipients.md#native-tools-by-venue)): Binance, Bybit, OKX,
+Bitget (unified trading account, UTA), Gate, KuCoin (classic) and MEXC from live reads, WhiteBIT and Gate-as-source
+also from the operator's local [evidence file](references/recipients.md#operator-evidence).
+Gate and WhiteBIT as destination need a session started with `--allow-provisioning` for that
+venue, otherwise `PROVISIONING_NOT_AUTHORIZED`. An answer with `verification` or `readiness`
+`conditional` relies on operator evidence: before the card (or with the address), list every
+`conditions[]` fact with its `source` and `at`, and say it is operator evidence, not an API field.
+Never write, edit, create or import the evidence file (`fundkit evidence import` is the operator's
+step, in their own terminal; never run it, never speak the session socket), never pass its facts to a
+tool, and never ask the user to paste them into the chat: the operator updates it outside the chat.
+Each record is bound to one API key (its fingerprint) and, on Gate, to the account's user ID; the
+session uses only the record bound to the connected key, from a file the operator imported. A hold
+that names it (`OPERATOR_EVIDENCE_MISSING`, `_STALE`, `_INVALID`, `_UNSAFE`, `_CHANGED`,
+`_NOT_IMPORTED`, `_UNBOUND`, `_BINDING_MISMATCH`, `_SCOPE`, or a reason's `evidence` field) is
+reported as is, with its message (it says what the operator does). Those facts are one-time
+enrollment facts (`operatorInputs.enrollment`); no route asks for a per-transfer value
+(`operatorInputs.perTransfer` is empty): never ask the user for an amount, balance, limit or receipt
+to get a route past a hold. A WhiteBIT source's withdrawable USDT is read live; an amount above what
+fundkit can prove holds `WITHDRAWABLE_ACCOUNT_CAP_UNPROVEN` (a smaller amount can be planned). Tell
+the user the exact reason of every hold; use the manual flows below only if the user asks for them.
 
 ## Hard rules
 
@@ -227,7 +278,7 @@ native tools: use the manual flows below only if the user asks for them.
    [unknown and adds no threshold](#destination-deposit-minimum) (with a non-binding
    recommendation of at least 1 USDT), never 0 and never B's figure; and a
    [per-plan human-read fact](#per-plan-human-read-facts), which the user may choose to supply
-   for B's deposit minimum or deposit fee only. Do not suggest small
+   for B's deposit minimum only. Do not suggest small
    "test" transfers.
 8. **Hyperliquid is watch-only** by public address. No transfers, withdrawals, orders or
    private keys (collateral there is USDC).
@@ -388,9 +439,14 @@ every session profile, and so do the key checks, the setup record and the rules.
   that, also where a key check happens to show one, and never ask for another identity proof in
   its place. `fundkit_write` takes no `uid` (an older caller's is ignored). Read `venueScope` and
   surface its restrictions to the user (WhiteBIT: no key read, so its key rights come from the
-  setup record, and as a source its available amount is not visible, so an API withdrawal plan
-  still holds; Gate and MEXC: key rights from the setup record; Gate and WhiteBIT provisioning
-  reads need the session's `--allow-provisioning`, `PROVISIONING_NOT_AUTHORIZED` otherwise).
+  setup record, and for the native tools from the operator's evidence file; Gate: its key read
+  shows no permissions, so its rights come from the setup record (native tools: its evidence
+  file); MEXC: the key's own rights come from `apiKeyInfo` for this key, `canDeposit` /
+  `canWithdraw` from `GET /api/v3/account` are the account's flags; Bitget: classic accounts
+  through the [low-level guide](references/recipients.md#bitget-classic-low-level-guide) (v2
+  `authorities`), unified accounts (UTA) also through the native tools (v3 `permissions`); Gate and
+  WhiteBIT provisioning reads need the session's `--allow-provisioning`,
+  `PROVISIONING_NOT_AUTHORIZED` otherwise).
 - The registration name is `fundkit/<alias>`. `configPath` and `journal` are what
   `get_safety_status` reports, and the setup record must name them for a money-moving role.
 - `list_accounts` shows `credentials: []` on a session profile because the key comes from
@@ -489,9 +545,10 @@ For each server involved:
    "read-only" unless the check shows that, and never ask the operator for a separate read-only
    key or to remove rights from a key. A source profile that will withdraw must show the
    withdrawal right (the exchange refuses a withdrawal without it). Where the venue has no
-   such read (WhiteBIT), or its reads show no key permissions (Gate; MEXC, whose `canWithdraw`
-   is an account flag, not a key right), the setup record's key-rights line stands behind the
-   scope: say so. The deposit-only profile keeps `dryRun: true` in `list_accounts`, also when
+   such read (WhiteBIT), or its reads show no key permissions (Gate), the setup record's
+   key-rights line stands behind the scope: say so. MEXC's `GET /api/v3/account` shows the
+   account's flags (`canDeposit`, `canWithdraw`), not the key's rights; the key's rights are in
+   `GET /api/v3/apiKeyInfo` for this key (`permissions`, `status`): report both. The deposit-only profile keeps `dryRun: true` in `list_accounts`, also when
    a separate settlement registration for B exists. `dryRun: false` on it is a stop.
 5. Tell the user which profiles are read-only, which have `funds: "live"` and with what cap,
    and whether the native form is available. Every money-moving server needs
@@ -533,8 +590,8 @@ sends, from their own wallet and signing there, using the checked sheet.
    minimum field that is present but not an exact decimal, or contrary evidence, holds. If the
    deposit fee has neither a live field nor a documented policy (the KuCoin deposit fee unless a
    live `depositFeeRate` without a `depositTierFee` gives it), hold and name the missing field.
-   The user may then choose to supply that one value as a
-   [per-plan human-read fact](#per-plan-human-read-facts). The
+   Do not ask the user for the fee: KuCoin's published fee terms are entity-specific, and no
+   value read for one transfer establishes it ([KuCoin](references/recipients.md#kucoin)). The
    WhiteBIT contract comes only from the operator's one-time pinned setup evidence, named as
    such on the sheet. If ccxt's id for the chain differs from the venue's live id on a call
    ccxt builds (Bitget BEP20 outbound), that network does not qualify: pick another one. If a
@@ -556,9 +613,10 @@ sends, from their own wallet and signing there, using the checked sheet.
    creates an address on its own without a form, also under `dryRun` (rule 2). On Gate and
    WhiteBIT the read itself may create the address, so it runs only with provisioning allowed in
    the setup record ([provisioning reads](references/recipients.md#provisioning-reads)). Run the
-   [address check](references/recipients.md#address-checks) (TON: checksum, mainnet tag,
-   basechain). Hold if it fails, or if the memo is missing when required or conflicts with the
-   network flag.
+   [address check](references/recipients.md#address-checks) (EVM: EIP-55 on mixed case; Tron:
+   base58check; TON: checksum, mainnet tag, basechain; never a USDT contract in any encoding).
+   Hold if it fails, if the network's memo flag is missing or not one of its documented values, or
+   if the memo is missing when required or conflicts with the network flag.
    Give the operator these details before asking them to prepare the unsigned wallet preview.
    The directions are the same for any wallet: choose USDT **on the selected network** (the
    wallet's token must show the reference contract for that chain, not a bridged or same-named
@@ -715,7 +773,7 @@ Use one alias with `"funds": "live"` for every read below.
    with `<chain>` from step 3. This raw endpoint is not funds-gated, so never use it alone or
    instead of step 3. Require `retCode: 0`, `result.coin: "USDT"` and exactly one entry in
    `result.chains`, whose `chain`, `addressDeposit`, `tagDeposit` and `contractAddress` equal
-   step 3's `info`.
+   step 3's `info`, and whose `addressDeposit` equals step 3's unified `address`.
 
    Step 3 establishes permission and supplies a comparison value. Its normalized output cannot
    establish how many raw rows Bybit returned on that earlier request. Use only the unique
@@ -811,7 +869,7 @@ because it passes these gates offline.
    [`recipients.md`](references/recipients.md#status-by-destination-venue) is unknown and the
    network does not qualify. Name the field. B's deposit minimum is the exception: when B
    publishes none that applies, it is [unknown](#destination-deposit-minimum) and adds no
-   threshold. The user may supply B's minimum or deposit fee as a
+   threshold. The user may supply B's minimum (never its deposit fee) as a
    [per-plan human-read fact](#per-plan-human-read-facts), or send manually
    ([2.9](#29-manual-withdrawal-in-exchange-as-ui)). Infer nothing from the network name.
 3. For **every route**, verify that A allows withdrawal and B allows deposit on the same
@@ -843,17 +901,24 @@ because it passes these gates offline.
 4. Matching names (`BEP20` and `BSC`) prove nothing. The same contract address can exist on
    several EVM chains, so chain **and** contract decide together.
 5. Network cost is A's withdrawal fee plus B's deposit fee plus internal transfers. Pick the
-   cheapest; on a tie, the faster one.
+   cheapest; on a tie, the faster one. The native `fundkit_transfer_prepare` ranks by the request's
+   own figure, computed per fee scenario ([transfer calculation](references/recipients.md#transfer-calculation)):
+   a withdrawal amount by the smallest largest total cost (A's fee plus B's fee in the worst
+   scenario, never the largest debit less the smallest credit), a debit by the largest guaranteed
+   credit, a target by the smallest largest debit; it ranks a network with an unknown destination fee
+   after every known one, keeps the order TRC20, BEP20, ERC20, TON on a tie, and says so in
+   `selection`.
 
 #### Per-plan human-read facts
 
-Where no live documented field and no documented policy gives B's **deposit fee** (KuCoin's
-fee while its fields are empty), or where the user wants B's own **deposit minimum** where B's
-API publishes none ([unknown minimum](#destination-deposit-minimum): Binance and MEXC, Gate on
-a multi-chain address response, any venue whose minimum field is absent), the user may choose to read that one
-value on B's deposit page for this plan. The same rule applies on every venue:
+Where the user wants B's own **deposit minimum** where B's API publishes none
+([unknown minimum](#destination-deposit-minimum): Binance and MEXC, Gate on a multi-chain address
+response, any venue whose minimum field is absent), the user may choose to read that one value on
+B's deposit page for this plan. A **deposit fee** is never taken this way: where no live field and
+no documented policy gives it (KuCoin while its fields are empty), the route holds. The same rule
+applies on every venue:
 
-- only those two fields, only where nothing documented supplies them. A human value never
+- only that field, only where nothing documented supplies it. A human value never
   replaces a network id, contract, recipient, available amount, A's fee or step, a whitelist
   entry or an entity line;
 - the plan names it `source: human, <venue> deposit page, <network>, read <UTC>`. The reading
@@ -927,15 +992,24 @@ Keep three numbers apart:
 
 Let `f` be A's withdrawal fee (fixed plus percentage, if any) and `d` be B's deposit fee.
 Both must be exact: from a live exchange field or, for `d`, the documented policy in the
-[destination status table](references/recipients.md#status-by-destination-venue), or, for
-`d` only, a [per-plan human-read fact](#per-plan-human-read-facts) the user chose to supply.
-Unknown `d`, or sources that disagree: stop.
+[destination status table](references/recipients.md#status-by-destination-venue).
+Unknown `d`, or sources that disagree: stop. The one exception is the native
+`fundkit_transfer_prepare` into KuCoin with `amountType: "debit"`: `D` is the user's ceiling,
+`W` and `D` follow from A's fee model below, `C` is unknown (never bounded, never 0), and
+KuCoin's minimum and cap are checked on what reaches its address (`W` when the fee is on top,
+`W − f` when included, the lower of the two when unconfirmed). These agent procedures, whose
+reconciliation needs an expected `C` ([2.7](#27-reconciliation)), still stop.
 
-| A's fee model | `D` | `C` |
-|---|---|---|
-| on top | `W + f` | `W − d` |
-| deducted from amount | `W` | `W − f − d` |
-| **unconfirmed** (default) | `W` to `W + f` | `W − f − d` to `W − d` |
+| A's fee model | `D` | incoming `N` | `C` |
+|---|---|---|---|
+| on top | `W + f` | `W` | `N − d(N)` |
+| deducted from amount | `W` | `W − f` | `N − d(N)` |
+| **unconfirmed** (default) | `W` to `W + f` | both scenarios: `W` (debit `W + f`) or `W − f` (debit `W`) | `N − d(N)` per scenario |
+
+`d(N)` is B's deposit fee on the incoming deposit: a fixed part plus a rate times `N`, rounded up.
+Work each scenario out on its own and take the bounds afterwards; the total cost of a scenario is
+`f + d(N)`, never the largest `D` less the smallest `C`
+([transfer calculation](references/recipients.md#transfer-calculation)).
 
 Treat the model as unconfirmed until exchange fields or documentation show it directly. With
 an unconfirmed model, require at least `W + f` available, and the lower bound of `C` must be
@@ -964,12 +1038,17 @@ Example (target credit): B must receive 300 USDT, `f = 1`, `d = 0`, model unconf
   makes `f` inexact: hold.
 - **Percentage fees.** A fee with a percentage part is exact only when its rate is zero (Bybit
   `withdrawPercentageFee`, Gate `withdraw_percent_on_chains`, KuCoin `withdrawFeeRate`, OKX
-  `burningFeeRate`). Otherwise `f` is unknown: hold.
+  `burningFeeRate`). Otherwise `f` is unknown: hold. A rate field missing from the answer is
+  unknown too, never zero (OKX documents `""` for none).
 - **Minimums, maximums and quotas.** Check `W` against A's withdrawal minimum (Gate: the larger
   of `withdraw_amount_mini` and the chain's `withdraw_amount_min`) and `C` against B's deposit
   minimum. Check `W` against A's per-transaction maximum where the venue reports one (OKX
-  `maxWd`, Bybit `remainAmount`), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
-  least 1.02 × `W`, a margin of this skill for the USD value of USDT) and against the
+  `maxWd`, Bybit's chain `withdrawMax`, where `"-1"` is Bybit's documented no-limit and the
+  deprecated `remainAmount` is not read; a maximum missing from the answer is unknown, never "no
+  maximum": hold), against OKX's 24 h USD quota (`wdQuota − usedWdQuota` at
+  least 1.02 × `W`, a margin of this skill for the USD value of USDT; the native
+  `fundkit_transfer_prepare` instead bounds it with OKX's own USD valuation,
+  [recipients.md](references/recipients.md#native-tools-by-venue)) and against the
   profile's `maxTransferValue` and `maxDailyValue`. B's deposit minimum is B's own published
   value or, where B publishes none that applies,
   [unknown, with no threshold](#destination-deposit-minimum). For OKX as B, a nonempty `depQuotaFixed`
@@ -1013,7 +1092,7 @@ Amount steps: currency <…>, network <…>, exchange <…> (<source>); W and tr
 Registrations: A <registration> / <alias> / <environment> / journal <path>; B <same>  (each equal to the setup record)
 B deposit: address <full address>, memo <none | exact memo>, source <native read: <venue> alias <B alias>, read <UTC> | B's UI, by the human>; address check <EVM format | TON OK>
 Whitelist on A: <saved-address row: <fields> | setup record <UTC>>, equal character for character; entity line: <venue label / jurisdiction, not required, evidence | n/a>
-Relies on: common setup <registration lines, interactive-form line>; venue-specific <whitelist entry | entity line | key rights or IP line | provisioning | WhiteBIT contract pin | none>; per-plan <B minimum or fee: value, source: human, <venue> deposit page, read <UTC> | none>
+Relies on: common setup <registration lines, interactive-form line>; venue-specific <whitelist entry | entity line | key rights or IP line | provisioning | WhiteBIT contract pin | none>; per-plan <B minimum: value, source: human, <venue> deposit page, read <UTC> | none> (never a deposit fee)
 B minimum: <<value> USDT, venue: <field>, read <UTC>; C_min ≥ minimum (inclusive) | Destination deposit minimum unknown. Fundkit recommends depositing at least 1 USDT. (C_min > 0) | <value> USDT, human: <venue> deposit page, read <UTC>; C_min ≥ minimum (inclusive)>
 Memo requirement: <required | not required | no published flag>; evidence <source, UTC>
 Bybit inbound cap: <batchReleaseLimit "-1" (unlimited), read <UTC> | n/a>
