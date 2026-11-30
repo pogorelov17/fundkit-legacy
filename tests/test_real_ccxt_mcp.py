@@ -1619,7 +1619,6 @@ process.stdout.write(JSON.stringify({ floor, sent, done, refused }));
         on the valid 100.00 aggregate alone: before the card (no card) and after the approval (one card),
         not-sent with the inner WITHDRAW_QUOTA_UNREADABLE and no withdrawal POST."""
         hundred, three = self.okx_aggregate("100.00"), self.okx_aggregate("300.00")
-        route = {"from": "okx", "to": "binance", "amount": "25", "network": "BEP20"}
         for order in ([hundred, three], [three, hundred]):
             label = "100 then 300" if order[0] is hundred else "300 then 100"
 
