@@ -15,7 +15,8 @@
 //     and record a dispatch only when not dryRun;
 //   * every JSON-RPC response it receives (a native form answer) is recorded by id;
 //   * fundkit_typed_read answers from fixtures "fundkit_typed_read:<read>" (a {"__sequence": [...]}
-//     answers its items in turn; so does a call_implicit_get fixture, each new sequence from its start);
+//     answers its items in turn; so does a call_implicit_get or call_read_method fixture, and a raw list a
+//     typed read narrows, each new sequence from its start);
 //   * $HOME/fake-ccxt-fixtures.json ({"<exchange>": {"<tool>:<method>[:<params JSON>]": data}})
 //     answers call_implicit_get / call_read_method in ccxt-mcp's envelope {ok, data}; a value
 //     {"__error": {code, message}} answers an error envelope. Fixtures are read on every call;
@@ -317,7 +318,14 @@ async function callTool(name, args) {
       return envelope(data);
     }
     case 'call_read_method': {
-      const data = fixture(name, args);
+      let data = fixture(name, args);
+      // {"__sequence": [...]} answers its items in turn, then the last; each new sequence starts over.
+      if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
+        const key = `method:${args.method}:${crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex')}`;
+        const count = sequenceCounts.get(key) ?? 0;
+        sequenceCounts.set(key, count + 1);
+        data = data.__sequence[Math.min(count, data.__sequence.length - 1)];
+      }
       if (data !== undefined) return envelope(data);
       const delayMs = Number(args.params?.fakeDelayMs ?? 0);
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -331,7 +339,14 @@ async function callTool(name, args) {
       // narrowed by fundkit's own selection, as the profile host does before serializing.
       const spec = typedRead(exchange, args.read);
       if (data === undefined && spec?.select) {
-        const raw = fixture('call_implicit_get', { method: IMPLICIT_OF[`${exchange}:${args.read}`] });
+        let raw = fixture('call_implicit_get', { method: IMPLICIT_OF[`${exchange}:${args.read}`] });
+        // A raw list given as {"__sequence": [...]} is answered item by item, each narrowed in turn.
+        if (raw && typeof raw === 'object' && Array.isArray(raw.__sequence)) {
+          const key = `raw:${args.read}:${crypto.createHash('sha256').update(JSON.stringify(raw)).digest('hex')}`;
+          const count = sequenceCounts.get(key) ?? 0;
+          sequenceCounts.set(key, count + 1);
+          raw = raw.__sequence[Math.min(count, raw.__sequence.length - 1)];
+        }
         if (raw !== undefined) data = raw?.__error ? raw : spec.select(raw);
       }
       if (data && typeof data === 'object' && Array.isArray(data.__sequence)) {
